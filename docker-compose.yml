@@ -19,6 +19,8 @@ services:
       # crawl Lidl storefront pages during a storefront sync.
       LIDLR_API_BASE_URL: "${LIDLR_API_BASE_URL:-https://lidlr.unifiedberets.com/api/products}"
       LIDLR_API_DELAY_MS: "${LIDLR_API_DELAY_MS:-750}"
+      # Number of independent retailer markets crawled at the same time.
+      RETAILER_CRAWL_CONCURRENCY: "${RETAILER_CRAWL_CONCURRENCY:-4}"
       # Weekly full crawl + daily tracking evaluation run inside the container by default.
       # Set to "1" to disable the scheduler and drive crawls yourself.
       SCHEDULER_DISABLED: ""

@@ -4,10 +4,9 @@ import path from "node:path";
 import { prisma } from "./db.ts";
 import { IMAGE_HOST_SUFFIXES, safeFetch } from "./net.ts";
 
-// Product images are archived into DATA_DIR/images and served from the app
-// (e.g. /api/images/<sha256>.jpeg) so they survive Lidl deleting products.
-// Filenames are derived from the original URL: the first version ever fetched
-// is kept — exactly the archival behaviour we want.
+// Approved retailer product images can be cached in DATA_DIR/images and served
+// from the app (e.g. /api/images/<sha256>.jpeg). Product-page snapshots are a
+// separate job; this stores image files only.
 
 // Exact-suffix allowlist (lidl.<cc-tld> + sit-connect.com). The previous loose
 // regex accepted look-alike hosts such as lidl.evil.com.
@@ -22,7 +21,7 @@ export function imagesDir(): string {
   return path.resolve(process.env.DATA_DIR || "data", "images");
 }
 
-export function isLidlImage(url: string): boolean {
+export function isAllowedProductImage(url: string): boolean {
   try {
     const u = new URL(url);
     return u.protocol === "https:" && IMAGE_HOST_OK.test(u.hostname);
@@ -30,6 +29,9 @@ export function isLidlImage(url: string): boolean {
     return false;
   }
 }
+
+/** @deprecated use isAllowedProductImage; retained for older Lidl callers. */
+export const isLidlImage = isAllowedProductImage;
 
 const EXT = /\.(jpe?g|png|webp|gif|avif)(?=\\?|$)/i;
 
@@ -50,7 +52,7 @@ export function imageMime(name: string): string {
 
 // downloads + stores once; returns the file name or null
 export async function archiveImage(url: string): Promise<string | null> {
-  if (!url || !isLidlImage(url)) return null;
+  if (!url || !isAllowedProductImage(url)) return null;
   const name = imageFileName(url);
   const file = path.join(imagesDir(), name);
   if (existsSync(file)) return name;

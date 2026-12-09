@@ -180,6 +180,7 @@ export async function upsertRetailerItem(
 
   const lang = localeToLang(cc.locale);
   const titleHash = sourceHash(item.title);
+  const imageUrl = item.imageUrl ?? item.images?.[0];
   const existingProduct = await prisma.product.findUnique({
     where: { erpNumber: item.erpNumber },
     select: { titleEn: true, brandSource: true, titleLanguage: true, titleSourceHash: true, titleEnOrigin: true },
@@ -190,6 +191,8 @@ export async function upsertRetailerItem(
     brandSlug,
     lastSeen: now,
     removed: false,
+    ...(item.category ? { category: item.category } : {}),
+    ...(imageUrl ? { imageUrl } : {}),
     ...(item.description ? { description: item.description.slice(0, 12000), descriptionLanguage: lang } : {}),
     ...(item.specs ? { specs: JSON.stringify(item.specs).slice(0, 12000), specsLanguage: lang } : {}),
     ...(item.images?.length ? { images: JSON.stringify(item.images.slice(0, 4)) } : {}),
@@ -232,7 +235,7 @@ export async function upsertRetailerItem(
       ...(brandId ? { brandId, brandSource: "crawler" } : {}),
       ...(item.ians?.length ? { ians: JSON.stringify(item.ians) } : {}),
       category: item.category,
-      imageUrl: item.imageUrl,
+      imageUrl,
       images: item.images?.length ? JSON.stringify(item.images.slice(0, 4)) : undefined,
     },
   });

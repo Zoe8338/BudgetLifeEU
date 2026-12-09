@@ -636,10 +636,11 @@ export async function getFacets(f: ProductFilters): Promise<Facets> {
   const baseListing = await buildProductWhere(f, { exclude: "listing" });
   const baseRetailer = await buildProductWhere(f, { exclude: "retailer" });
 
-  const [brandById, brandBySlug, allBrands, catRows, allCats, countryRows, retailerRows, priceAgg] = await Promise.all([
+  const [brandById, brandBySlug, allBrands, unknownBrandNames, catRows, allCats, countryRows, retailerRows, priceAgg] = await Promise.all([
     prisma.product.groupBy({ by: ["brandId"], where: { ...baseBrand, brandId: { not: null } }, _count: { _all: true } }),
     prisma.product.groupBy({ by: ["brandSlug"], where: { ...baseBrand, brandId: null, brandSlug: { not: null } }, _count: { _all: true } }),
     prisma.brand.findMany({ select: { id: true, slug: true, name: true, parentId: true } }),
+    prisma.product.findMany({ where: { ...baseBrand, brandId: null, brandSlug: { not: null } }, select: { brandSlug: true, brandName: true }, distinct: ["brandSlug"], take: 500 }),
     prisma.productCategory.groupBy({ by: ["categoryId"], where: { product: baseCategory }, _count: { _all: true } }),
     prisma.category.findMany({ where: { isActive: true }, select: { id: true, slug: true, name: true, parentId: true } }),
     prisma.listing.groupBy({
@@ -683,6 +684,16 @@ export async function getFacets(f: ProductFilters): Promise<Facets> {
   const brands = allBrands
     .map((b) => ({ ...b, count: countById.get(b.id) ?? 0 }))
     .filter((b) => brandRolled(b.id) > 0 || f.brandSlugs.includes(b.slug));
+
+  // Crawlers may encounter retailer brands that are not in the curated Lidl
+  // taxonomy. Show those live in the facet list too; brandSlug filtering
+  // already supports these rows without requiring a Brand table entry.
+  const nameByUnknownSlug = new Map(unknownBrandNames.map((row) => [row.brandSlug!, row.brandName?.trim() || row.brandSlug!]));
+  for (const [index, brand] of unclassified.entries()) {
+    const rawName = nameByUnknownSlug.get(brand.slug) ?? brand.slug;
+    const name = rawName.replace(/[-_]+/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
+    brands.push({ id: -1_000_000 - index, slug: brand.slug, name, parentId: null, count: brand.count });
+  }
 
   // virtual base sub-lines (e.g. Parkside (Green)): a child row holding the
   // parent brand's own products; id stays negative so rollUpTree() never adds

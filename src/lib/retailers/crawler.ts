@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
+import { gunzipSync } from "node:zlib";
 import { safeFetch } from "../net.ts";
+import { hostAllowed, IMAGE_HOST_SUFFIXES } from "../net.ts";
 import { upsertRetailerItem } from "../lidl/crawler.ts";
 import type { LidlItem } from "../lidl/client.ts";
 import { KAUFLAND_OWN_BRANDS, LEROY_OWN_BRANDS, RETAILERS, type RetailerCode, type RetailerMarket } from "./catalog.ts";
@@ -8,6 +10,8 @@ import type { CountryConfig } from "../lidl/catalog.ts";
 
 const prisma = new PrismaClient();
 const CRAWL_DELAY_MS = Math.max(250, Number(process.env.RETAILER_CRAWL_DELAY_MS || 700));
+const configuredConcurrency = Number(process.env.RETAILER_CRAWL_CONCURRENCY || 4);
+const STORE_CONCURRENCY = Number.isFinite(configuredConcurrency) ? Math.max(1, Math.min(12, Math.floor(configuredConcurrency))) : 4;
 const DEFAULT_MAX = Math.max(1, Number(process.env.RETAILER_MAX_ITEMS_PER_STORE || 100));
 const MAX_CATEGORY_PAGES = Math.max(10, Number(process.env.RETAILER_MAX_CATEGORY_PAGES || 250));
 const MAX_SITEMAP_BYTES = 16 * 1024 * 1024;
@@ -98,6 +102,17 @@ async function getText(url: string, suffixes: string[], maxBytes = 3 * 1024 * 10
   return r.body.toString("utf8");
 }
 
+async function getSitemapText(url: string, suffixes: string[]): Promise<string> {
+  const r = await safeFetch(url, { timeoutMs: 25_000, maxBytes: MAX_SITEMAP_BYTES, hostSuffixes: suffixes,
+    headers: { "user-agent": "Mozilla/5.0 (compatible; BudgetLife.eu/1.0)", accept: "application/xml,text/xml,*/*;q=0.5" } });
+  if (!suffixes.some((s) => new URL(r.finalUrl).hostname === s || new URL(r.finalUrl).hostname.endsWith(`.${s}`))) {
+    throw new Error("Retailer redirected outside its approved sitemap host");
+  }
+  const compressed = /\.gz(?:\?|$)/i.test(url) || /gzip/i.test(r.contentType ?? "");
+  const body = compressed ? gunzipSync(r.body, { maxOutputLength: 64 * 1024 * 1024 }) : r.body;
+  return body.toString("utf8");
+}
+
 function sitemapsFromRobots(text: string, fallback?: string): string[] {
   const listed = [...text.matchAll(/^\s*sitemap:\s*(\S+)/gim)].map((m) => m[1]);
   return [...new Set(listed.length ? listed : fallback ? [fallback] : [])];
@@ -119,7 +134,7 @@ async function sitemapUrls(seeds: string[], suffixes: string[], robots: string, 
     if (seenMaps.has(sitemap) || !allowedByRobots(robots, sitemap)) continue;
     seenMaps.add(sitemap);
     requests++;
-    const xml = await getText(sitemap, suffixes, MAX_SITEMAP_BYTES);
+    const xml = await getSitemapText(sitemap, suffixes);
     for (const loc of xmlLocs(xml)) {
       if (isXmlUrl(loc)) { if (!seenMaps.has(loc) && queue.length < 500) queue.push(loc); }
       else if (loc.startsWith("https://")) urls.add(loc.split("#")[0]);
@@ -194,16 +209,46 @@ function productId(product: Record<string, any>, url: string): string {
 }
 
 function parseProduct(html: string, url: string, store: CountryConfig, prefix: string, ownBrands?: readonly string[]): LidlItem | null {
-  const schema = structuredProducts(html)[0] ?? {};
+  const productSchemas = structuredProducts(html);
+  const schema = productSchemas[0] ?? {};
   const offers = Array.isArray(schema.offers) ? schema.offers[0] ?? {} : schema.offers ?? {};
   const title = firstValue(schema.name, metaContent(html, "og:title"), metaContent(html, "twitter:title"), /<h1\b[^>]*>([\s\S]*?)<\/h1>/i.exec(html)?.[1]);
   if (!title || title.length < 2) return null;
   const price = money(offers.price ?? offers.lowPrice ?? metaContent(html, "product:price:amount") ?? metaContent(html, "price"));
   const currency = firstValue(offers.priceCurrency, metaContent(html, "product:price:currency")) ?? store.currency;
   const brandValue = typeof schema.brand === "string" ? schema.brand : schema.brand?.name;
-  const brandName = firstValue(brandValue, ...((ownBrands ?? []).filter((name) => new RegExp(`\\b${name}\\b`, "i").test(title))));
+  const namedBrand = firstValue(brandValue);
+  const matchedOwnBrand = ownBrands?.find((name) => new RegExp(`\\b${name}\\b`, "i").test(`${namedBrand ?? ""} ${title}`));
+  const brandName = ownBrands ? matchedOwnBrand : namedBrand;
   const imageField = Array.isArray(schema.image) ? schema.image : schema.image ? [schema.image] : [];
-  const images = [...new Set(imageField.map((image: any) => typeof image === "string" ? image : image?.url).filter((x: unknown) => typeof x === "string"))].slice(0, 4) as string[];
+  const imageCandidates: unknown[] = imageField.flatMap((image: any) => typeof image === "string"
+    ? [image]
+    : [image?.url, image?.contentUrl, image?.thumbnailUrl]);
+  imageCandidates.push(metaContent(html, "og:image"), metaContent(html, "og:image:url"), metaContent(html, "twitter:image"), metaContent(html, "twitter:image:src"));
+  for (const match of html.matchAll(/<(?:img|source)\b([^>]+)>/gi)) {
+    const attrs = attributes(match[1]);
+    if (attrs.itemprop?.toLowerCase() === "image") imageCandidates.push(attrs.content);
+    imageCandidates.push(attrs.src, attrs["data-src"], attrs["data-original"], attrs["data-lazy-src"]);
+    const srcset = attrs.srcset ?? attrs["data-srcset"];
+    if (srcset) imageCandidates.push(srcset.split(",")[0].trim().split(/\s+/)[0]);
+  }
+  const images = [...new Set(imageCandidates.flatMap((raw) => {
+    if (typeof raw !== "string") return [];
+    try {
+      const image = new URL(decodeHtml(raw.trim()), url);
+      return image.protocol === "https:" && hostAllowed(image.hostname, IMAGE_HOST_SUFFIXES) ? [image.toString()] : [];
+    } catch { return []; }
+  }))].slice(0, 4);
+  const productPath = (() => {
+    const path = new URL(url).pathname;
+    if (prefix === "ACT") return /\/p\/\d+\//.test(path);
+    if (prefix === "CON") return /\/produto\/[^/?#]+-\d+\.html$/i.test(path);
+    if (prefix === "KAU") return /\/product\//i.test(path) || /kloffer-articleid=/i.test(url);
+    return /\d{5,}/.test(path);
+  })();
+  const productMeta = metaContent(html, "og:type")?.toLowerCase() === "product";
+  const hasProductEvidence = productSchemas.length > 0 || (productPath && price != null && images.length > 0) || (productMeta && price != null);
+  if (!hasProductEvidence) return null;
   const availability = String(offers.availability ?? "");
   const properties = Array.isArray(schema.additionalProperty) ? schema.additionalProperty : [];
   const specs = properties.flatMap((p: any) => {
@@ -216,7 +261,7 @@ function parseProduct(html: string, url: string, store: CountryConfig, prefix: s
     erpNumber: `${prefix}-${productId(schema, url)}`,
     title: title.slice(0, 500), brandName, brandSlug: brandName?.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, ""),
     category: firstValue(schema.category, metaContent(html, "article:section")), description, specs,
-    imageUrl: images[0] ?? metaContent(html, "og:image"), images: images.length ? images : undefined,
+    imageUrl: images[0], images: images.length ? images : undefined,
     url, currency, price, oldPrice: oldPrice != null && price != null && oldPrice > price ? oldPrice : undefined,
     online: !/outofstock|discontinued/i.test(availability), stockOk: !/outofstock|discontinued/i.test(availability),
     stockText: availability || undefined, promo: oldPrice != null && price != null && oldPrice > price ? "Sale price" : undefined,
@@ -321,10 +366,7 @@ async function discoverKaufland(store: CountryConfig, robots: string): Promise<s
     if (!allowedByRobots(robots, root)) continue;
     try {
       const html = await getText(root, suffixes);
-      for (const link of links(html, root)) {
-        if (productTest(link.url)) discovered.add(link.url);
-        else if (/parkside|livarno/i.test(link.text) && !link.url.includes("#")) discovered.add(link.url);
-      }
+      for (const link of links(html, root)) if (productTest(link.url)) discovered.add(link.url);
       const found = await categoryProductUrls({ roots: [root], basePrefix: new URL(root).pathname, suffixes, robots, productTest });
       found.forEach((url) => discovered.add(url));
     } catch { /* another local brand page may still work */ }
@@ -355,6 +397,26 @@ export async function runRetailerCrawl(opts: RetailerCrawlOptions = {}): Promise
   const wanted = opts.retailers?.length ? new Set(opts.retailers) : new Set< RetailerCode >(["action", "continente", "leroy-merlin", "kaufland"]);
   const countrySet = opts.countries?.length ? new Set(opts.countries.map((c) => c.toUpperCase())) : null;
   const stores = RETAILERS.flatMap((r) => wanted.has(r.code) ? r.stores.filter((s) => !countrySet || countrySet.has(s.code)).map((store) => ({ retailer: r, store })) : []);
+  if (stores.some(({ retailer }) => retailer.code === "kaufland")) {
+    // Hide the three known category/brand landing pages that older crawler
+    // versions accidentally saved as products. Soft-removal keeps recovery
+    // possible while preventing these pages from polluting the catalog.
+    const legacyNonProducts = await prisma.product.findMany({
+      where: {
+        erpNumber: { startsWith: "KAU-" },
+        OR: [
+          { title: { contains: "Discover your new Powertools" } },
+          { title: { contains: "Your home, your style" } },
+        ],
+        listings: { some: { retailerCode: "kaufland" } },
+      },
+      select: { erpNumber: true },
+    });
+    if (legacyNonProducts.length) {
+      await prisma.product.updateMany({ where: { erpNumber: { in: legacyNonProducts.map((p) => p.erpNumber) } }, data: { removed: true } });
+      opts.onProgress?.(`Kaufland · hid ${legacyNonProducts.length} old brand landing page${legacyNonProducts.length === 1 ? "" : "s"} saved as products`);
+    }
+  }
   for (const { store } of stores) {
     const existing = await prisma.country.findUnique({ where: { code: store.code }, select: { code: true } });
     if (!existing) await prisma.country.create({ data: {
@@ -364,8 +426,8 @@ export async function runRetailerCrawl(opts: RetailerCrawlOptions = {}): Promise
   }
   const maxItems = Math.max(1, Math.min(5000, opts.maxItemsPerStore ?? DEFAULT_MAX));
   const output: RetailerCrawlResult = { stores: 0, discovered: 0, processed: 0, newItems: 0, priceChanges: 0, errors: 0, details: [] };
-  for (const { retailer, store } of stores) {
-    if (opts.shouldStop?.()) break;
+  const crawlStore = async ({ retailer, store }: typeof stores[number]) => {
+    if (opts.shouldStop?.()) return;
     const host = (store as RetailerMarket).siteUrl ? new URL((store as RetailerMarket).siteUrl!).hostname : store.host;
     const marketSuffix = retailer.code === "action" ? "action.com" : retailer.code === "continente" ? "continente.pt" :
       store.host.replace(/^.*?((?:leroymerlin|kaufland)\..+)$/, "$1");
@@ -437,6 +499,18 @@ export async function runRetailerCrawl(opts: RetailerCrawlOptions = {}): Promise
     output.priceChanges += priceChanges;
     output.details.push({ retailer: retailer.name, country: store.code, discovered: urls.length, processed: done, errors: storeErrors });
     opts.onProgress?.(`${retailer.name} ${store.code} complete · ${done}/${seenCount} pages processed · ${urls.length} product pages found`);
-  }
+  };
+  // Each market has independent discovery/cursor state. A small worker pool
+  // lets separate storefronts progress at once while preserving per-store
+  // pacing and bounded outbound load.
+  let nextStore = 0;
+  const workerCount = Math.min(STORE_CONCURRENCY, stores.length);
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    while (!opts.shouldStop?.()) {
+      const index = nextStore++;
+      if (index >= stores.length) return;
+      await crawlStore(stores[index]);
+    }
+  }));
   return output;
 }

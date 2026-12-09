@@ -1,10 +1,12 @@
 import { prisma } from "../db.ts";
 import { enabledCountries } from "../countries.ts";
-import type { LidlItem } from "./client.ts";
+import { searchPage, type LidlItem } from "./client.ts";
 import { upsertRetailerItem, type CrawlOptions, type CrawlState, type CrawlSummary } from "./crawler.ts";
 
 const DEFAULT_API = "https://lidlr.unifiedberets.com/api/products";
 const PAGE_SIZE = 200;
+const MEDIA_PAGE_SIZE = 1000;
+const MAX_MEDIA_SCAN = 20_000;
 const REQUEST_DELAY_MS = Math.max(600, Number(process.env.LIDLR_API_DELAY_MS || 750));
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -13,6 +15,9 @@ type ApiProduct = {
   title?: string;
   titleOriginal?: string;
   brandName?: string | null;
+  imageUrl?: string | null;
+  images?: string[] | null;
+  url?: string | null;
   listing?: {
     country?: string;
     price?: number | null;
@@ -25,6 +30,8 @@ type ApiProduct = {
 };
 
 type ApiPage = { total?: number; page?: number; totalPages?: number; products?: ApiProduct[] };
+
+type MediaCatalog = { offset: number; total: number; scanned: number; complete: boolean; items: Map<string, LidlItem> };
 
 function apiUrl(): URL {
   const raw = process.env.LIDLR_API_BASE_URL || DEFAULT_API;
@@ -64,6 +71,31 @@ export async function syncLidlFromApi(opts: CrawlOptions & { maxItemsPerCountry?
     !opts.countries || opts.countries.map((code) => code.toUpperCase()).includes(country.code),
   );
   const brands = opts.brands?.length ? opts.brands : undefined;
+  const mediaCatalogs = new Map<string, MediaCatalog>();
+  const findMedia = async (country: (typeof selected)[number], wanted: Set<string>) => {
+    let catalog = mediaCatalogs.get(country.code);
+    if (!catalog) {
+      catalog = { offset: 0, total: Infinity, scanned: 0, complete: false, items: new Map() };
+      mediaCatalogs.set(country.code, catalog);
+    }
+    while (!catalog.complete && catalog.scanned < MAX_MEDIA_SCAN && [...wanted].some((erp) => !catalog!.items.has(erp))) {
+      try {
+        // Lidlr's public API provides titles/prices. Lidl's public JSON search
+        // API supplies the missing image and canonical store URL, without
+        // requesting or archiving a product webpage.
+        const page = await searchPage({ country, offset: catalog.offset, fetchsize: MEDIA_PAGE_SIZE });
+        for (const item of page.items) catalog.items.set(item.erpNumber, item);
+        catalog.scanned += page.items.length;
+        catalog.total = page.numFound;
+        catalog.offset += page.items.length;
+        if (!page.items.length || catalog.offset >= catalog.total) catalog.complete = true;
+        if (!catalog.complete) await sleep(REQUEST_DELAY_MS);
+      } catch {
+        catalog.complete = true;
+      }
+    }
+    return new Map([...wanted].flatMap((erp) => catalog!.items.has(erp) ? [[erp, catalog!.items.get(erp)!] as const] : []));
+  };
   const maxItems = opts.maxItemsPerCountry && opts.maxItemsPerCountry > 0
     ? Math.min(Math.floor(opts.maxItemsPerCountry), 5000)
     : Infinity;
@@ -115,6 +147,8 @@ export async function syncLidlFromApi(opts: CrawlOptions & { maxItemsPerCountry?
         totalPages = Math.max(1, result.totalPages ?? 1);
         state.discovery.pagesFetched++;
         state.discovery.productsFetched += result.products!.length;
+        const wanted = new Set(result.products!.filter((item) => item.erpNumber && item.listing?.country === country.code).map((item) => item.erpNumber!));
+        const media = wanted.size ? await findMedia(country, wanted) : new Map<string, LidlItem>();
         for (const source of result.products!) {
           if (opts.shouldStop?.() || processedInCountry >= maxItems) break;
           if (!source.erpNumber || !source.listing || source.listing.country !== country.code) continue;
@@ -128,6 +162,9 @@ export async function syncLidlFromApi(opts: CrawlOptions & { maxItemsPerCountry?
             online: source.listing.online ?? undefined,
             stockOk: source.listing.stockOk ?? false,
             promo: source.listing.promo ?? undefined,
+            imageUrl: source.imageUrl || media.get(source.erpNumber)?.imageUrl,
+            images: source.images?.length ? source.images : media.get(source.erpNumber)?.images,
+            url: source.url || media.get(source.erpNumber)?.url,
           };
           try {
             const result = await upsertRetailerItem(item, country, "lidl");

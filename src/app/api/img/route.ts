@@ -1,14 +1,12 @@
-import { archiveImage, imageFileName, isLidlImage, readStoredImage } from "@/lib/images";
+import { archiveImage, imageFileName, isAllowedProductImage, readStoredImage } from "@/lib/images";
 
 export const dynamic = "force-dynamic";
 
-// Archiving image proxy: serves the stored copy of a Lidl product image
-// (downloading it once if needed), so URLs keep working after Lidl deletes
-// the product. Only whitelisted Lidl/Schwarz HTTPS hosts are allowed and the
-// download itself goes through the SSRF-guarded safeFetch.
+// Image proxy: serves a stored copy from an approved retailer image host,
+// downloading the image once if needed. The download uses SSRF-guarded fetch.
 export async function GET(req: Request) {
   const u = new URL(req.url).searchParams.get("u");
-  if (!u || !isLidlImage(u)) return new Response("Bad request", { status: 400 });
+  if (!u || !isAllowedProductImage(u)) return new Response("Bad request", { status: 400 });
   const img = readStoredImage(imageFileName(u));
   if (img) {
     return new Response(img.body as unknown as BodyInit, {
