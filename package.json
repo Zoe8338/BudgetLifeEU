@@ -15,7 +15,7 @@
     "prune": "node scripts/prune.mjs",
     "clean:food": "node scripts/clean-food-products.mjs",
     "purge:continente": "node scripts/purge-continente.mjs",
-    "crawl:retailer": "node scripts/crawl-retailer.mjs",
+    "crawl:retailer": "node --import tsx scripts/crawl-retailer.mjs",
     "repair": "node scripts/repair.mjs",
     "refresh": "node scripts/refresh.mjs",
     "leaflets": "node scripts/leaflets.mjs",
@@ -30,14 +30,14 @@
     "pdfjs-dist": "^4.10.38",
     "puppeteer-core": "^23.11.1",
     "react": "^19.0.0",
-    "react-dom": "^19.0.0"
+    "react-dom": "^19.0.0",
+    "tsx": "^4.23.15"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
     "@types/nodemailer": "^8.0.2",
     "@types/react": "^19.0.0",
     "prisma": "^6.2.1",
-    "tsx": "^4.23.15",
     "typescript": "^5.7.0"
   }
 }
