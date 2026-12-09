@@ -1,0 +1,14 @@
+node_modules
+.next
+out
+.git
+.env
+.env.local
+prisma/dev.db
+prisma/dev.db-journal
+data
+*.tsbuildinfo
+npm-debug.log*
+Dockerfile
+docker-compose.yml
+.dockerignore

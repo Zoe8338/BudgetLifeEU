@@ -1,0 +1,40 @@
+{
+  "name": "budgetlife",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "prisma generate && next build",
+    "test": "npm run test:db && DATABASE_URL=\"file:./test.db\" node --import tsx --test --test-concurrency=1 tests/parse.test.ts tests/catalog.test.ts tests/search.test.ts tests/branddetect.test.ts tests/classify.test.ts tests/sourcecategories.test.ts tests/parkprice.test.ts tests/archives.test.ts tests/crawler.test.ts tests/email.test.ts tests/mail.test.ts tests/notify.test.ts tests/i18n.test.ts tests/trstats.test.ts tests/extract.test.ts tests/translation.test.mts tests/bergamot.test.mjs",
+    "test:db": "DATABASE_URL=\"file:./test.db\" prisma db push --force-reset --skip-generate",
+    "start": "next start",
+    "lint": "next lint",
+    "db:push": "prisma db push",
+    "crawl": "node scripts/crawl.mjs",
+    "parkprice": "node scripts/parkprice.mjs",
+    "prune": "node scripts/prune.mjs",
+    "repair": "node scripts/repair.mjs",
+    "refresh": "node scripts/refresh.mjs",
+    "leaflets": "node scripts/leaflets.mjs",
+    "manuals": "node scripts/manuals.mjs",
+    "images": "node scripts/images.mjs",
+    "icons": "node scripts/gen-icons.mjs"
+  },
+  "dependencies": {
+    "@prisma/client": "^6.2.1",
+    "next": "^15.1.0",
+    "nodemailer": "^10.6.1",
+    "pdfjs-dist": "^4.10.38",
+    "puppeteer-core": "^23.11.1",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/nodemailer": "^8.0.2",
+    "@types/react": "^19.0.0",
+    "prisma": "^6.2.1",
+    "tsx": "^4.23.15",
+    "typescript": "^5.7.0"
+  }
+}

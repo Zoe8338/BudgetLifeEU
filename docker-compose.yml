@@ -1,0 +1,113 @@
+# One-command on-prem deploy:  docker compose up -d --build
+# Server-side update later:    ./update.sh
+# Then open http://localhost:3005
+services:
+  budgetlife:
+    build: .
+    container_name: budgetlife-app
+    restart: unless-stopped
+    depends_on:
+      bergamot:
+        condition: service_healthy
+    ports:
+      - "${BUDGETLIFE_PORT:-3005}:3000"
+    volumes:
+      - budgetlife-data:/app/data
+    environment:
+      DATABASE_URL: file:/app/data/budgetlife.db
+      # Weekly full crawl + daily tracking evaluation run inside the container by default.
+      # Set to "1" to disable the scheduler and drive crawls yourself.
+      SCHEDULER_DISABLED: ""
+      # On-demand translation of Lidl content into the visitor's website
+      # language. One engine only: the bundled Bergamot sidecar below —
+      # Mozilla Firefox Translations models running fully locally (CPU), no
+      # API keys, no rate limits, no external requests. Set AUTO_TRANSLATE
+      # empty to disable translation entirely.
+      AUTO_TRANSLATE: "${AUTO_TRANSLATE:-1}"
+      TRANSLATE_TARGET: "${TRANSLATE_TARGET:-en}"
+      TRANSLATION_SERVICE_URL: "${TRANSLATION_SERVICE_URL-http://bergamot:8900}"
+      # max render wait for on-demand translations before showing originals
+      TRANSLATION_RENDER_DEADLINE_MS: "${TRANSLATION_RENDER_DEADLINE_MS:-3000}"
+      # parallel requests to the translation sidecar (each is one CPU-bound
+      # inference; keep modest on small servers)
+      TRANSLATION_MAX_CONCURRENCY: "${TRANSLATION_MAX_CONCURRENCY:-4}"
+      TRANSLATION_TIMEOUT_MS: "${TRANSLATION_TIMEOUT_MS:-30000}"
+      # Session signing secret. Leave empty to auto-generate and persist one
+      # in the data volume, or set your own random string.
+      AUTH_SECRET: "${AUTH_SECRET:-}"
+      # Email for login codes + notifications: set SMTP_* (your own mail server)
+      # or RESEND_API_KEY (resend.com). With neither, codes are shown in the UI.
+      SMTP_HOST: "${SMTP_HOST:-}"
+      SMTP_PORT: "${SMTP_PORT:-587}"
+      SMTP_SECURE: "${SMTP_SECURE:-}"
+      SMTP_USER: "${SMTP_USER:-}"
+      SMTP_PASS: "${SMTP_PASS:-}"
+      MAIL_FROM: "${MAIL_FROM:-}"
+      RESEND_API_KEY: "${RESEND_API_KEY:-}"
+      ALERT_FROM_EMAIL: "${ALERT_FROM_EMAIL:-}"
+      SITE_URL: "${SITE_URL:-http://localhost:3005}"
+      # Protects POST /api/crawl and POST /api/leaflets when set:
+      CRAWL_SECRET: "${CRAWL_SECRET:-}"
+      # Leaflet archive: store PDF copies of each country's weekly flyer in the data volume
+      # (set to "0" to keep covers/metadata only).
+      ARCHIVE_LEAFLET_PDF: "${ARCHIVE_LEAFLET_PDF:-1}"
+      # Per-country cap per leaflet fetch; 0 (default) = archive every leaflet offered
+      LEAFLET_MAX_PER_COUNTRY: "${LEAFLET_MAX_PER_COUNTRY:-0}"
+      # Skip evergreen long-dated catalogs; only weekly-leaflets get archived
+      LEAFLET_MAX_VALIDITY_DAYS: "${LEAFLET_MAX_VALIDITY_DAYS:-45}"
+      # Refuse PDFs larger than this (MB)
+      LEAFLET_MAX_PDF_MB: "${LEAFLET_MAX_PDF_MB:-60}"
+      # Admin dashboard (/admin): comma-separated emails allowed to use it.
+      # Empty = dashboard disabled (its route returns 404 to everyone).
+      ADMIN_EMAILS: "${ADMIN_EMAILS:-}"
+      # Product-page archives. ARCHIVE_BROWSER=1 renders pages in the bundled
+      # chromium before storing them so galleries and lazy-loaded images are
+      # part of the snapshot (falls back to a plain HTML fetch if it fails).
+      # ARCHIVE_INTERACTIVE=1 keeps the page's own scripts so the archived
+      # page looks/behaves like the live one — but only inside an isolated
+      # sandbox with no cookies, forms or popups, so purchasing through an
+      # archive is impossible. Set either to "0" for fully static snapshots.
+      ARCHIVE_BROWSER: "${ARCHIVE_BROWSER:-1}"
+      ARCHIVE_INTERACTIVE: "${ARCHIVE_INTERACTIVE:-1}"
+      # pages archived per crawl pass (min capacity 2,000; 0 disables archive-while-crawl)
+      ARCHIVE_PER_CRAWL: "${ARCHIVE_PER_CRAWL:-2000}"
+      # polite pause between archive captures in bulk/crawl passes (ms)
+      ARCHIVE_DELAY_MS: "${ARCHIVE_DELAY_MS:-1000}"
+
+
+  # The only translation engine — Mozilla Firefox Translations (Bergamot)
+  # running fully locally on CPU. Models come from Mozilla's official model
+  # registry at first start (checksum-verified, only the configured languages
+  # are downloaded) and persist in the bergamot-models volume. The service
+  # has no published ports — it is reachable only from budgetlife via the compose
+  # network. The unique container name avoids collisions with other stacks.
+  # (logs/health hints) keeps working.
+  bergamot:
+    build: ./translate-service
+    image: budgetlife-bergamot
+    container_name: budgetlife-translate
+    restart: unless-stopped
+    environment:
+      # source languages to load (RAM/disk); the models translate xx -> en.
+      # Extend via TRANSLATION_LANGS in .env, e.g. add sk,ro,el,fi,sv,da,lt,lv,et
+      TRANSLATION_LANGS: "${TRANSLATION_LANGS:-de,fr,nl,it,es,pt,pl,cs,hu,bg}"
+      TRANSLATE_TARGET: "${TRANSLATE_TARGET:-en}"
+      # parallel in-flight translations (CPU budget; one resident worker per
+      # language pair, requests are serialised inside each pair)
+      TRANSLATION_WORKERS: "${TRANSLATION_WORKERS:-4}"
+      # optional: pin the registry revision for traceability
+      TRANSLATION_MODEL_VERSION: "${TRANSLATION_MODEL_VERSION:-}"
+    volumes:
+      - bergamot-models:/models
+    healthcheck:
+      # readiness: all configured language pairs are downloaded AND loaded
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:'+(process.env.PORT||8900)+'/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 10
+      # first start downloads models — allow several minutes
+      start_period: 15m
+
+volumes:
+  budgetlife-data:
+  bergamot-models:

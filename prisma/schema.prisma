@@ -1,0 +1,699 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model Country {
+  code          String    @id
+  name          String
+  host          String
+  locale        String
+  assortment    String
+  currency      String
+  enabled       Boolean   @default(true)
+  // scheduler state, persisted so container restarts don't re-crawl
+  lastCrawledAt DateTime?
+  lastLeafletAt DateTime?
+  listings      Listing[]
+  sourceCategories SourceCategory[]
+}
+
+// Canonical brand taxonomy. A brand with no parent is a top-level brand; a
+// brand with a parent is a sub-brand (Parkside -> Parkside Performance).
+// Products keep the raw crawler label in brandName/brandSlug for traceability.
+model Brand {
+  id          Int      @id @default(autoincrement())
+  name        String
+  slug        String   @unique
+  parentId    Int?
+  parent      Brand?   @relation("BrandTree", fields: [parentId], references: [id])
+  children    Brand[]  @relation("BrandTree")
+  description String?
+  logo        String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @default(now()) @updatedAt
+  products    Product[]
+
+  @@index([parentId])
+}
+
+// Canonical category taxonomy, independent of brands. Products link through
+// the ProductCategory join (multiple categories allowed, duplicates prevented
+// by the unique constraint). The legacy Product.category free-text field is
+// kept as the crawler-provided label.
+model Category {
+  id           Int       @id @default(autoincrement())
+  name         String
+  slug         String    @unique
+  parentId     Int?
+  parent       Category? @relation("CategoryTree", fields: [parentId], references: [id])
+  children     Category[] @relation("CategoryTree")
+  description  String?
+  displayOrder Int       @default(0)
+  isActive     Boolean   @default(true)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @default(now()) @updatedAt
+  products     ProductCategory[]
+  attributes   AttributeDefinition[]
+  translations CategoryTranslation[]
+  mappings     CategoryMapping[]
+
+  @@index([parentId])
+}
+
+model ProductCategory {
+  erpNumber  String
+  categoryId Int
+  assignedBy String    @default("system")
+  // "auto" rows may be recomputed from source-category mappings or title
+  // classification; "verified" rows are admin assignments and are never
+  // overwritten by the automatic classification pass
+  source     String    @default("auto")
+  createdAt  DateTime  @default(now())
+  product    Product   @relation(fields: [erpNumber], references: [erpNumber], onDelete: Cascade)
+  category   Category  @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+
+  @@unique([erpNumber, categoryId])
+  @@index([categoryId])
+}
+
+// Original category exactly as the national Lidl website reports it, kept
+// separate from the canonical taxonomy. The Lidl search API exposes only a
+// localised flat category name per product (no IDs, no hierarchy), so the
+// identity is (country, name): the same word in two markets is two rows.
+// Breadcrumb paths captured from product pages (details job) build the
+// parent links when available.
+model SourceCategory {
+  id            Int      @id @default(autoincrement())
+  countryCode   String
+  country       Country  @relation(fields: [countryCode], references: [code])
+  name          String
+  slug          String
+  path          String?
+  parentId      Int?
+  parent        SourceCategory?  @relation("SourceCategoryTree", fields: [parentId], references: [id])
+  children      SourceCategory[] @relation("SourceCategoryTree")
+  language      String?
+  firstSeenAt   DateTime @default(now())
+  lastSeenAt    DateTime @default(now()) @updatedAt
+  products      ProductSourceCategory[]
+  mappings      CategoryMapping[]
+
+  @@unique([countryCode, name])
+  @@index([countryCode])
+  @@index([parentId])
+}
+
+// Product <-> original Lidl category association. Multiple associations per
+// product are allowed (breadcrumb segments + the flat search category); the
+// unique constraint prevents duplicates.
+model ProductSourceCategory {
+  erpNumber        String
+  sourceCategoryId Int
+  assignedAt       DateTime @default(now()) @updatedAt
+  product          Product        @relation(fields: [erpNumber], references: [erpNumber], onDelete: Cascade)
+  sourceCategory   SourceCategory @relation(fields: [sourceCategoryId], references: [id], onDelete: Cascade)
+
+  @@unique([erpNumber, sourceCategoryId])
+  @@index([sourceCategoryId])
+  @@index([erpNumber])
+}
+
+// Canonical category name per language, stored separately from the category
+// identity so translations can vary without creating duplicate categories.
+// The English name lives on Category.name.
+model CategoryTranslation {
+  id         Int      @id @default(autoincrement())
+  categoryId Int
+  language   String
+  name       String
+  category   Category @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+
+  @@unique([categoryId, language])
+  @@index([language])
+}
+
+// Maps an original Lidl category (per country) to a canonical BudgetLife.eu category.
+// method: manual | exact | alias | auto. status: approved | pending |
+// rejected | disabled. Approved manual mappings always win; automatic alias
+// mappings never overwrite an approved manual mapping for the same source.
+model CategoryMapping {
+  id               Int      @id @default(autoincrement())
+  sourceCategoryId Int
+  categoryId       Int
+  confidence       Float    @default(1)
+  method           String   @default("manual")
+  status           String   @default("pending")
+  reviewedBy       String?
+  reviewedAt       DateTime?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @default(now()) @updatedAt
+  sourceCategory   SourceCategory @relation(fields: [sourceCategoryId], references: [id], onDelete: Cascade)
+  category         Category       @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+
+  @@unique([sourceCategoryId, categoryId])
+  @@index([sourceCategoryId])
+  @@index([categoryId])
+}
+
+// Category-dependent technical attribute definitions (Voltage, Power, ...).
+// categoryId null = applies to every category. dataType: text | number | boolean.
+model AttributeDefinition {
+  id           Int                @id @default(autoincrement())
+  categoryId   Int?
+  category     Category?          @relation(fields: [categoryId], references: [id])
+  name         String
+  slug         String             @unique
+  dataType     String
+  unit         String?
+  filterable   Boolean            @default(true)
+  searchable   Boolean            @default(false)
+  displayOrder Int                @default(0)
+  values       ProductAttribute[]
+
+  @@index([categoryId])
+}
+
+// Typed product attribute value; exactly one value field is set, matching the
+// definition's dataType.
+model ProductAttribute {
+  id           Int                 @id @default(autoincrement())
+  erpNumber    String
+  attributeId  Int
+  valueText    String?
+  valueNumber  Float?
+  valueBoolean Boolean?
+  // "auto" rows may be overwritten by re-classification; "verified" rows are
+  // manual corrections and survive crawler updates
+  source       String              @default("auto")
+  updatedAt    DateTime            @default(now()) @updatedAt
+  product      Product             @relation(fields: [erpNumber], references: [erpNumber], onDelete: Cascade)
+  attribute    AttributeDefinition @relation(fields: [attributeId], references: [id], onDelete: Cascade)
+
+  @@unique([erpNumber, attributeId])
+  @@index([attributeId, valueNumber])
+  @@index([erpNumber])
+}
+
+model Product {
+  erpNumber     String         @id
+  // Lidl IAN article numbers (e.g. ["494209"]) captured from the search API
+  ians          String?
+  title         String
+  titleEn       String?
+  // product description + spec list, in the source language and translated
+  description   String?
+  descriptionEn String?
+  specs         String?
+  specsEn       String?
+  // source-language provenance (ISO 639-1 codes derived from Country.locale):
+  // which language the stored original text is in. Title, description and
+  // specs are captured from different storefronts and can differ.
+  titleLanguage       String?
+  descriptionLanguage String?
+  specsLanguage       String?
+  // sha256 of the source text each English value was derived from — lets
+  // stale automatic translations be detected without re-translating daily
+  titleSourceHash       String?
+  descriptionSourceHash String?
+  specsSourceHash       String?
+  // who produced the English value: "auto" (translation pass), "manual"
+  // (admin edit — never overwritten by automatic translation) or "source"
+  // (the source itself was already English, e.g. ParkPrice imports)
+  titleEnOrigin       String?
+  descriptionEnOrigin String?
+  specsEnOrigin       String?
+  brandName     String?
+  brandSlug     String?
+  // canonical taxonomy links (brandName/brandSlug/category above stay as the
+  // original crawler-provided labels for traceability)
+  brandId       Int?
+  brand         Brand?         @relation(fields: [brandId], references: [id])
+  // who set the canonical brand: "crawler" (auto-detected, may be re-detected)
+  // or "admin" (manual correction, survives crawler updates)
+  brandSource   String?
+  categories    ProductCategory[]
+  sourceCategories ProductSourceCategory[]
+  attributes    ProductAttribute[]
+  // title-based classification state: "auto" | "needs_review" | "verified";
+  // classifiedTitle is the title the current classification was derived from
+  classifiedAt       DateTime?
+  classifiedTitle    String?
+  classificationState String?
+  category      String?
+  imageUrl      String?
+  images        String?
+  // filenames (data/images/<sha256>.<ext>) of archived copies of imageUrl+images
+  storedImages  String?
+  // ISO-3166 alpha-2 country codes the product is sold in, per the ParkPrice
+  // import (informational — shell products have no listings to derive this from)
+  soldIn        String?
+  firstSeen     DateTime       @default(now())
+  lastSeen      DateTime       @default(now())
+  removed       Boolean        @default(false)
+
+  @@index([brandId])
+  @@index([lastSeen])
+
+  listings        Listing[]
+  snapshots       Snapshot[]
+  trackings       Tracking[]
+  notifications   Notification[]
+  manuals         Manual[]
+  pageArchives    PageArchive[]
+  archivedUrls    ArchivedUrl[]
+  manualCheckedAt DateTime?
+}
+
+// One row per product per country shop
+model Listing {
+  id             Int        @id @default(autoincrement())
+  product        Product    @relation(fields: [erpNumber], references: [erpNumber])
+  erpNumber      String
+  countryCode    String
+  country        Country    @relation(fields: [countryCode], references: [code])
+  // retailer scope lets a single country carry Action, Continente, Leroy
+  // Merlin and Lidl listings without collisions. Existing rows are Lidl.
+  retailerCode   String     @default("lidl")
+  url            String?
+  currentPrice   Float?
+  oldPrice       Float?
+  // EUR-normalised copies of currentPrice/oldPrice, written at crawl time with
+  // the then-current ECB rates and backfilled for older rows. Null = unknown
+  // (missing rate) — never treated as zero by filters.
+  currentPriceEur Float?
+  oldPriceEur     Float?
+  currency       String?
+  online         Boolean?
+  stockText      String?
+  // English translations of the local-language texts shown on the price table
+  stockTextEn    String?
+  promoEn        String?
+  stockOk        Boolean    @default(false)
+  promo          String?
+  priceUpdatedAt DateTime?
+  snapshots      Snapshot[]
+
+  @@unique([erpNumber, countryCode, retailerCode])
+  // Keep the historical two-column key for existing BudgetLife.eu callers/tests; all
+  // non-Lidl source IDs are retailer-prefixed, so it remains unambiguous.
+  @@unique([erpNumber, countryCode])
+  @@index([countryCode, currentPrice])
+  @@index([countryCode, currentPriceEur])
+  @@index([erpNumber])
+}
+
+model Snapshot {
+  id          Int      @id @default(autoincrement())
+  product     Product  @relation(fields: [erpNumber], references: [erpNumber])
+  listing     Listing  @relation(fields: [listingId], references: [id])
+  listingId   Int
+  erpNumber   String
+  countryCode String
+  price       Float?
+  oldPrice    Float?
+  available   Boolean?
+  promo       String?
+  // ECB reference rate EUR->local currency on takenAt (null = unknown, use current rate)
+  fxRate      Float?
+  takenAt     DateTime @default(now())
+
+  @@index([listingId, takenAt])
+}
+
+model User {
+  id             Int            @id @default(autoincrement())
+  email          String         @unique
+  // Preferred language for outgoing emails (ISO 639-1); null = English.
+  language       String?
+  // Saved WEBSITE language preference (BudgetLife.eu UI), independent of the email
+  // preference above and of the Lidl country being browsed. Written only by an
+  // explicit language-selector choice; null = not chosen yet.
+  websiteLanguage String?
+  notifyEmail    Boolean        @default(true)
+  notifyWhatsapp Boolean        @default(false)
+  whatsappPhone  String?
+  whatsappKey    String?
+  createdAt      DateTime       @default(now())
+  trackings      Tracking[]
+  notifications  Notification[]
+  loginTokens    LoginToken[]
+  sessions       Session[]
+}
+
+// One-time login codes; only an HMAC-SHA256 of the code is stored, never the
+// plaintext. `attempts` enforces the per-challenge guess limit.
+model LoginToken {
+  id        Int       @id @default(autoincrement())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId    Int
+  codeHash  String
+  attempts  Int       @default(0)
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId, expiresAt])
+  @@index([codeHash])
+}
+
+// Revocable server-side sessions: the cookie carries a random 256-bit opaque
+// token, only its SHA-256 hash is stored. Logout revokes the row; expiry is
+// absolute (expiresAt) plus idle (lastSeenAt checked in code).
+model Session {
+  id         Int       @id @default(autoincrement())
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId     Int
+  tokenHash  String    @unique
+  createdAt  DateTime  @default(now())
+  lastSeenAt DateTime  @default(now())
+  expiresAt  DateTime
+  revokedAt  DateTime?
+
+  @@index([userId])
+}
+
+model Tracking {
+  id             Int      @id @default(autoincrement())
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId         Int
+  product        Product  @relation(fields: [erpNumber], references: [erpNumber], onDelete: Cascade)
+  erpNumber      String
+  countryCode    String?
+  maxPrice       Float?
+  offerOnly      Boolean?
+  onlineOnly     Boolean?
+  notifyEmail    Boolean  @default(true)
+  notifyWhatsapp Boolean  @default(false)
+  createdAt      DateTime @default(now())
+
+  @@unique([userId, erpNumber])
+}
+
+model Notification {
+  id           Int      @id @default(autoincrement())
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId       Int
+  product      Product? @relation(fields: [erpNumber], references: [erpNumber], onDelete: SetNull)
+  erpNumber    String?
+  title        String
+  message      String
+  viaEmail     Boolean  @default(true)
+  viaWhatsapp  Boolean  @default(false)
+  emailed      Boolean  @default(false)
+  whatsapp     Boolean  @default(false)
+  // Per-channel delivery bookkeeping. Email and WhatsApp have fully
+  // independent delivery states: a channel is retried (with exponential
+  // backoff, up to MAX_DELIVERY_ATTEMPTS) until its flag flips to true, and a
+  // successful channel is never resent. All columns are additive and nullable
+  // or defaulted, so existing rows stay valid (schema is applied with
+  // `prisma db push` at container start — no destructive change).
+  // processing marks a row claimed by the delivery worker so overlapping
+  // passes (or app replicas) never send the same notification twice;
+  // processingAt older than the stale threshold lets a crashed claim be
+  // reclaimed.
+  processing           Boolean   @default(false)
+  processingAt         DateTime?
+  emailAttempts        Int       @default(0)
+  whatsappAttempts     Int       @default(0)
+  lastEmailAttemptAt   DateTime?
+  lastWhatsappAttemptAt DateTime?
+  lastEmailError       String?
+  lastWhatsappError    String?
+  emailNextRetryAt     DateTime?
+  whatsappNextRetryAt  DateTime?
+  createdAt    DateTime @default(now())
+
+  @@index([userId, createdAt])
+  @@index([erpNumber, message])
+  @@index([processing, processingAt])
+}
+
+// One row per preserved copy of an original Lidl product page. Snapshots are
+// never replaced: each capture creates a new row + files under
+// DATA_DIR/archives/<erp>/<snapshotId>/. erpNumber is intentionally nullable
+// with onDelete: SetNull — deleting a product keeps the historical snapshots.
+model PageArchive {
+  id          String   @id // randomUUID
+  erpNumber   String?
+  product     Product? @relation(fields: [erpNumber], references: [erpNumber], onDelete: SetNull)
+  // canonical URL registry entry (null for snapshots created before it was
+  // introduced — they keep working and are linked lazily on the next pass)
+  urlId       String?
+  urlRef      ArchivedUrl? @relation(fields: [urlId], references: [id], onDelete: SetNull)
+  countryCode String
+  // original Lidl URL as requested + the URL after redirects
+  url         String
+  finalUrl    String?
+  title       String?
+  // success | failed — failed rows only carry diagnostics, never serve files
+  status      String   @default("failed")
+  error       String?
+  bytes       Int?
+  sha256      String?
+  // path relative to DATA_DIR, e.g. archives/<erp>/<id>/index.html.gz
+  storedPath  String?
+  // best-effort fallback screenshot from browser-rendered captures
+  screenshotPath String?
+  // true when the snapshot came from the headless-browser rendered DOM
+  rendered    Boolean  @default(false)
+  capturedAt  DateTime @default(now())
+
+  @@index([erpNumber, countryCode, capturedAt])
+  @@index([erpNumber, status])
+  @@index([status])
+  @@index([urlId])
+}
+
+// Canonical registry of every Lidl URL known to the archiver — one row per
+// URL identity (normalized, deduplicated), with all of its snapshots hanging
+// off PageArchive.urlId. Covers product pages AND non-product Lidl pages
+// discovered from archived content (info pages, manuals hosted on Lidl
+// domains). Per-URL capture state lives here: lastSuccessAt marks covered
+// URLs, notFound marks known-dead ones (skipped by ordinary passes, still
+// retryable explicitly), failCount/lastError track retryable temporary
+// failures (timeouts, 429, 5xx) with exponential backoff.
+model ArchivedUrl {
+  id            String        @id // randomUUID
+  url           String        @unique
+  host          String
+  // product | info | manual | linked
+  kind          String        @default("product")
+  // crawl | discovery | admin
+  source        String        @default("crawl")
+  countryCode   String?
+  erpNumber     String?
+  product       Product?      @relation(fields: [erpNumber], references: [erpNumber], onDelete: SetNull)
+  addedAt       DateTime      @default(now())
+  lastAttemptAt DateTime?
+  lastSuccessAt DateTime?
+  lastError     String?
+  failCount     Int           @default(0)
+  notFound      Boolean       @default(false)
+
+  snapshots PageArchive[]
+
+  @@index([notFound, lastSuccessAt])
+  @@index([lastSuccessAt])
+  @@index([kind, source])
+}
+
+// One row per archived Lidl leaflet (weekly flyer) per country
+model Leaflet {
+  id          Int            @id @default(autoincrement())
+  countryCode String
+  flyerId     String         @unique
+  name        String
+  title       String?
+  validFrom   DateTime?
+  validUntil  DateTime?
+  coverUrl    String?
+  pdfUrl      String?
+  viewUrl     String?
+  pages       Int?
+  sizeBytes   Int?
+  sha256      String?
+  pdfStored   Boolean        @default(false)
+  archivedAt  DateTime?
+  fetchedAt   DateTime       @default(now())
+  offers      LeafletOffer[]
+
+  @@index([countryCode, validFrom])
+}
+
+// One offer tile from a leaflet (from Lidl's flyer JSON API)
+// An archived product manual: the official PDF (usually manuals.sit-connect.com)
+// plus its sha256-deduped copy under data/manuals/.
+model Manual {
+  id        Int      @id @default(autoincrement())
+  product   Product  @relation(fields: [erpNumber], references: [erpNumber], onDelete: Cascade)
+  erpNumber String
+  url       String
+  title     String
+  language  String?
+  sha256    String?
+  sizeBytes Int?
+  stored    Boolean  @default(false)
+  storedPath String?
+  fetchedAt DateTime @default(now())
+
+  @@unique([erpNumber, url])
+  @@index([erpNumber])
+}
+
+model LeafletOffer {
+  id        Int      @id @default(autoincrement())
+  leaflet   Leaflet  @relation(fields: [leafletId], references: [id], onDelete: Cascade)
+  leafletId Int
+  offerKey  String   @unique
+  erpNumber String?
+  title     String
+  titleEn   String?
+  brand     String?
+  price     Float?
+  currency  String?
+  imageUrl  String?
+  url       String?
+
+  @@index([leafletId])
+  @@index([erpNumber])
+}
+
+model CrawlRun {
+  id           Int       @id @default(autoincrement())
+  startedAt    DateTime  @default(now())
+  finishedAt   DateTime?
+  source       String
+  countries    Int
+  newItems     Int       @default(0)
+  priceChanges Int       @default(0)
+  errors       Int       @default(0)
+  notes        String?
+}
+
+// Persisted sitemap cursor for non-Lidl storefronts. Each market advances
+// through its public product sitemap a bounded number of pages per run.
+model RetailerCrawlerState {
+  id            String   @id // <retailerCode>:<countryCode>
+  retailerCode  String
+  countryCode   String
+  cursor        Int      @default(0)
+  lastCrawledAt DateTime?
+  lastError     String?
+  updatedAt     DateTime @default(now()) @updatedAt
+
+  @@unique([retailerCode, countryCode])
+  @@index([lastCrawledAt])
+}
+
+// Persistent translation cache for the Bergamot sidecar. The key covers the
+// full identity: engine + engine version + model version + language pair +
+// sha256(source text) — identical text in two languages never shares an entry,
+// and a model upgrade never reuses an older model's output. Only successful
+// translations are written; failures stay uncached so they are retried.
+model TranslationCache {
+  id            Int      @id @default(autoincrement())
+  key           String   @unique
+  engine        String
+  engineVersion String
+  modelVersion  String
+  sourceLang    String
+  targetLang    String
+  sourceHash    String
+  result        String
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @default(now()) @updatedAt
+
+  @@index([sourceLang, targetLang])
+  @@index([modelVersion])
+}
+
+// One row per finished on-demand translation item (success, cache hit,
+// failure, unsupported pair, no route). Powers the admin dashboard's
+// translation activity metrics over selectable time ranges. Kept small and
+// pruned on a schedule — it never stores text content, only counts, sizes and
+// durations.
+model TranslationEvent {
+  id         Int      @id @default(autoincrement())
+  sourceLang String
+  targetLang String
+  // Canonical event vocabulary (see src/lib/translate.ts logEvent):
+  // translated | cache | unchanged | failed | timeout | unsupported | no_route
+  // Only "translated" and "cache" are successful translations.
+  status     String
+  chars      Int
+  durationMs Int
+  at         DateTime @default(now())
+
+  @@index([at])
+  @@index([sourceLang, targetLang, at])
+  @@index([status, at])
+}
+
+// Durable record of every background job started from the admin dashboard.
+// Persisted (unlike the old process-local status) so job history survives
+// restarts and stays consistent across app replicas.
+model JobRun {
+  id                String    @id
+  type              String
+  name              String
+  scope             String?
+  requestedBy       String?
+  status            String    @default("running") // running | succeeded | failed | cancelled
+  cancelRequestedAt DateTime?
+  startedAt         DateTime  @default(now())
+  finishedAt        DateTime?
+  detail            String?
+  error             String?
+  // last few live progress lines while the job is running (cleared on finish)
+  progress          String?
+  // structured live state for crawl jobs: JSON snapshot of counters, current
+  // operation and a recent-activity ring buffer, written throttled by the
+  // crawler and rendered by the admin Jobs tab. Nullable + additive — old rows
+  // simply have no state. (Safe migration: ALTER TABLE ADD COLUMN; no data is
+  // touched. This project applies schema via `prisma db push`.)
+  crawlState        String?
+}
+
+// Per-slot lease rows (admin-0 … admin-<N-1>) that gate concurrent admin job
+// execution in the database, so the "max N jobs at a time" rule holds across
+// restarts and multiple app replicas.
+model JobLock {
+  key     String    @id
+  runId   String?
+  takenAt DateTime?
+}
+
+// Admin-created API keys for machine-to-machine access (e.g. triggering
+// crawls from external cron). Only the SHA-256 hash is stored; the raw key is
+// displayed exactly once at creation.
+model ApiKey {
+  id         Int       @id @default(autoincrement())
+  name       String
+  keyHash    String    @unique
+  prefix     String
+  scopes     String    @default("crawl")
+  createdAt  DateTime  @default(now())
+  expiresAt  DateTime?
+  revokedAt  DateTime?
+  lastUsedAt DateTime?
+}
+
+// Append-only trail for destructive/high-impact admin actions: who did what,
+// to which record, when and whether it succeeded. Short redacted summaries
+// only — no secrets, tokens or raw personal data.
+model AuditEvent {
+  id        Int      @id @default(autoincrement())
+  actor     String
+  action    String
+  target    String
+  outcome   String   @default("ok")
+  detail    String?
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+}
