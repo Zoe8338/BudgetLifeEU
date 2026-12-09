@@ -31,9 +31,14 @@ Kaufland coverage follows its eight online retail markets listed above.
 - Localized product text, archived product images, and responsive mobile/PWA UI.
 - Lidl-specific leaflet and manual archive tools. These sources remain Lidl-only;
   the shared product catalog and core price tracking support the other retailers.
-- Crawlers use public storefront pages or sitemaps, obey each site's `robots.txt`,
-  apply request pacing, and resume through per-store progress. No login or
-  CAPTCHA bypass is used.
+- Lidl listings are synced from the public product API at
+  `https://lidlr.unifiedberets.com`; BudgetLife.eu does not run a second direct
+  Lidl storefront crawl. Other retailer crawlers use public storefront pages or
+  sitemaps, obey each site's `robots.txt`, apply request pacing, and resume
+  through per-store progress. No login or CAPTCHA bypass is used.
+- Storefront syncs never visit or archive product webpages. Use Admin → Archives
+  → Start archive crawl to capture registered Lidl product pages as a separate
+  job.
 
 Crawling depends on each retailer's public site structure and availability.
 Retailer listings and prices can change, and some products or markets may not
@@ -112,6 +117,10 @@ Copy `.env.example` to `.env`. Common settings:
 - `BUDGETLIFE_PORT`: host port exposed by Compose (default `3005`).
 - `SITE_URL`: URL used in links, messages, and to choose HTTPS-only session
   cookies. Set it to the app's public HTTPS URL when using a TLS reverse proxy.
+- `LIDLR_API_BASE_URL`: public Lidl catalog API endpoint used for Lidl listing
+  syncs (default: `https://lidlr.unifiedberets.com/api/products`).
+- `LIDLR_API_DELAY_MS`: minimum wait between paginated API requests (default
+  `750` ms; the public API is rate-limited).
 - `ADMIN_EMAILS`: comma-separated admin email allowlist.
 - `RESEND_API_KEY` or `SMTP_HOST`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`:
   email sign-in and notification delivery.

@@ -7,7 +7,7 @@ import { classifyProduct } from "../classify.ts";
 import { ensureBrandForSlug } from "../taxonomy.ts";
 import { ingestSourceCategory } from "../sourcecategories.ts";
 import { localeToLang, sourceHash } from "../langs.ts";
-import { captureArchive, ensureArchivedUrl } from "../archives.ts";
+import { ensureArchivedUrl } from "../archives.ts";
 
 const prisma = new PrismaClient();
 
@@ -22,7 +22,7 @@ export type CrawlOptions = {
   onProgress?: (line: string) => void;
   /** structured live state snapshot (admin Jobs tab crawl panel) */
   onState?: (state: CrawlState) => void;
-  /** inline archive-capture budget for THIS run (default ARCHIVE_PER_CRAWL) */
+  /** @deprecated Page captures are only performed by the separate archive job. */
   archiveBudget?: number;
   /** internal: injectable I/O boundary for automated tests */
   deps?: Partial<CrawlDeps>;
@@ -102,17 +102,6 @@ export type CrawlState = {
 };
 
 const RECENT_EVENTS_MAX = 40;
-
-// Product-page archive budget per crawl run (bounded, polite). Unlike the old
-// per-country ERP-wide pass this is spent INLINE, immediately after each
-// product is ingested, on that product's OWN country URL. When the budget is
-// exhausted the crawl keeps ingesting; URLs stay registered (ArchivedUrl rows)
-// and are reported as pending for the next archive-only job. 0 disables
-// inline capture entirely (everything is registered + pending).
-const ARCHIVE_PER_CRAWL = Math.max(0, Number(process.env.ARCHIVE_PER_CRAWL || 2000));
-// polite pacing between inline archive captures (separate from the search
-// pagination delay; bulk archive jobs keep their own ARCHIVE_DELAY_MS)
-const ARCHIVE_INLINE_DELAY_MS = Math.max(0, Number(process.env.ARCHIVE_INLINE_DELAY_MS || 400));
 
 // per-brand/keyword cap; large storefronts (DE/UK) can return >1000 items for
 // a single brand keyword, so this must stay comfortably above numFound
@@ -275,7 +264,7 @@ export async function upsertRetailerItem(
   const rates = await eurRates();
   const currency = item.currency ?? cc.currency;
   const data = {
-    url: item.url ? new URL(item.url, `https://${cc.host}`).toString() : null,
+    url: item.url ? new URL(item.url, `https://${cc.host}`).toString() : existing?.url ?? null,
     retailerCode,
     currentPrice: price,
     oldPrice: item.oldPrice,
@@ -295,13 +284,9 @@ export async function upsertRetailerItem(
     create: { erpNumber: item.erpNumber, countryCode: cc.code, ...data },
   });
 
-  // archival integration: the moment this country's product page is saved, its
-  // URL goes into the archive registry. This crawl NEVER touches other
-  // countries' URLs here — each country's page is archived by that country's
-  // own crawl (immediately after this registration, see runCrawl), and the
-  // explicit admin action archiveProductEverywhere() remains available for
-  // cross-country coverage on demand. One cheap idempotent upsert — ingestion
-  // never waits for or depends on the capture itself.
+  // Register the source URL for the separate archive job. This is a local,
+  // idempotent database write only; crawls never fetch or capture product
+  // pages. Archive jobs process the registered URLs on explicit request.
   if (data.url) {
     try {
       await ensureArchivedUrl({
@@ -443,17 +428,9 @@ export async function evaluateTrackings(): Promise<number> {
 }
 
 // Injectable I/O boundary for automated tests: tests swap the Lidl search
-// client and the archive capture for mocks and drive a real pipeline against
-// a throwaway SQLite database.
+// client and drive a real ingestion pipeline against a throwaway SQLite DB.
 export type CrawlDeps = {
   searchPage: typeof searchPage;
-  captureArchive: (opts: {
-    erp?: string | null;
-    url: string;
-    countryCode: string;
-    force?: boolean;
-    onProgress?: (line: string) => void;
-  }) => Promise<{ ok: boolean; archiveId: string | null; duplicate: boolean; error: string | null; notFound: boolean }>;
   sleep: (ms: number) => Promise<void>;
 };
 
@@ -465,16 +442,14 @@ export type CrawlDeps = {
 //
 //   fetch one search-results page → for each product of that batch:
 //     save shared product → save country listing → record price/snapshot →
-//     register + immediately capture that country's product page → next
+//     register the product URL for the separate archive job → next
 //
-// The first product is saved and archived as soon as the first search page
-// returns — never after all brands, queries, pages or countries. Countries
-// are processed sequentially; within a country, brands and their queries are
-// processed sequentially with full pagination.
+// No product page is fetched here. Countries are processed sequentially;
+// within a country, brands and queries are processed sequentially with full
+// pagination. Page captures run only in the explicit archive job.
 export async function runCrawl(opts: CrawlOptions = {}): Promise<CrawlSummary> {
   const deps: CrawlDeps = {
     searchPage,
-    captureArchive,
     sleep,
     ...opts.deps,
   };
@@ -492,7 +467,7 @@ export async function runCrawl(opts: CrawlOptions = {}): Promise<CrawlSummary> {
     current: { country: null, brand: null, query: null, page: 0, operation: "starting", erp: null, title: null, url: null, archiveStatus: null },
     discovery: { countriesDone: 0, countriesTotal: countriesToCrawl.length, brandsDone: 0, pagesFetched: 0, productsFetched: 0 },
     ingestion: { processed: 0, created: 0, updated: 0, newListings: 0, updatedListings: 0, priceChanges: 0, skipped: 0, failures: 0 },
-    archive: { attempts: 0, captured: 0, reused: 0, failed: 0, notFound: 0, pending: 0, noUrl: 0, budgetLeft: opts.archiveBudget ?? ARCHIVE_PER_CRAWL },
+    archive: { attempts: 0, captured: 0, reused: 0, failed: 0, notFound: 0, pending: 0, noUrl: 0, budgetLeft: 0 },
     truncated: [],
     recent: [],
   };
@@ -512,8 +487,6 @@ export async function runCrawl(opts: CrawlOptions = {}): Promise<CrawlSummary> {
   let priceChanges = 0;
   let errors = 0;
   let items = 0; // products ingested (deduped, in-family)
-  let archived = 0; // captured + reused
-  let archiveFailed = 0;
   let archivePending = 0;
 
   // shared-product dedupe: one crawl run must not process the same ERP twice
@@ -626,62 +599,24 @@ export async function runCrawl(opts: CrawlOptions = {}): Promise<CrawlSummary> {
               continue; // an ingest failure must not stop discovery
             }
 
-            // ---- immediate archive of THIS country's product page ----
+            // ---- register URL for the separate archive job only ----
             const url = state.current.url;
             if (!url) {
               state.archive.noUrl++;
               state.current.archiveStatus = "no-url";
-              event({ cc: cc.code, brand: brand.slug, erp: item.erpNumber, op: "archive", status: "no-url", detail: "No product URL in the search data — nothing to archive" });
-            } else if (state.archive.budgetLeft <= 0) {
-              // budget exhausted: the URL is already registered (upsertItem);
-              // an archive-only job will pick it up later
+              event({ cc: cc.code, brand: brand.slug, erp: item.erpNumber, op: "archive", status: "no-url", detail: "No product URL was provided" });
+            } else {
+              // upsertRetailerItem already registered this URL in ArchivedUrl.
+              // Do not fetch the page here; only the separate archive job does.
               state.archive.pending++;
               archivePending++;
               state.current.archiveStatus = "pending";
-              event({ cc: cc.code, brand: brand.slug, erp: item.erpNumber, op: "archive", status: "pending", detail: "Archive budget exhausted — URL registered, capture pending" });
-            } else {
-              state.current.operation = `${cc.code} → ${brand.slug} → archiving product page — ERP ${item.erpNumber}`;
-              state.current.archiveStatus = "capturing";
-              event({ cc: cc.code, brand: brand.slug, erp: item.erpNumber, op: "archive", status: "info", detail: "Capturing product page" });
-              state.archive.attempts++;
-              state.archive.budgetLeft--;
-              try {
-                const cap = await deps.captureArchive({ erp: item.erpNumber, url, countryCode: cc.code, onProgress: opts.onProgress });
-                if (cap.ok) {
-                  if (cap.duplicate) {
-                    state.archive.reused++;
-                    archived++;
-                    state.current.archiveStatus = "reused";
-                    event({ cc: cc.code, brand: brand.slug, erp: item.erpNumber, op: "archive", status: "reused", detail: "Existing unchanged snapshot reused" });
-                  } else {
-                    state.archive.captured++;
-                    archived++;
-                    state.current.archiveStatus = "captured";
-                    event({ cc: cc.code, brand: brand.slug, erp: item.erpNumber, op: "archive", status: "captured", detail: "Snapshot captured" });
-                  }
-                } else if (cap.notFound) {
-                  state.archive.notFound++;
-                  state.current.archiveStatus = "not-found";
-                  event({ cc: cc.code, brand: brand.slug, erp: item.erpNumber, op: "archive", status: "not-found", detail: cap.error ?? "Page not found" });
-                } else {
-                  state.archive.failed++;
-                  archiveFailed++;
-                  state.current.archiveStatus = "failed";
-                  event({ cc: cc.code, brand: brand.slug, erp: item.erpNumber, op: "archive", status: "failed", detail: cap.error ?? "Capture failed" });
-                }
-              } catch (err) {
-                state.archive.failed++;
-                archiveFailed++;
-                state.current.archiveStatus = "failed";
-                event({ cc: cc.code, brand: brand.slug, erp: item.erpNumber, op: "archive", status: "failed", detail: err instanceof Error ? err.message.slice(0, 160) : "capture failed" });
-              }
-              // inline captures are paced separately from search pagination
-              await deps.sleep(ARCHIVE_INLINE_DELAY_MS);
+              event({ cc: cc.code, brand: brand.slug, erp: item.erpNumber, op: "archive", status: "pending", detail: "URL registered; page capture runs only in the separate archive job" });
             }
 
             state.current.operation = `${cc.code} → ${brand.slug} → product ${state.ingestion.processed} processed — ERP ${item.erpNumber}`;
             opts.onProgress?.(
-              `${cc.code} → ${brand.slug} → ERP ${item.erpNumber} ${r.isNew ? "new" : "updated"}${state.current.archiveStatus ? ` · archive ${state.current.archiveStatus}` : ""}`,
+              `${cc.code} → ${brand.slug} → ERP ${item.erpNumber} ${r.isNew ? "new" : "updated"}`,
             );
           }
 
@@ -715,7 +650,7 @@ export async function runCrawl(opts: CrawlOptions = {}): Promise<CrawlSummary> {
   const notes = [
     `${items} listings scraped`,
     state.truncated.length ? `${state.truncated.length} quer${state.truncated.length === 1 ? "y" : "ies"} truncated (raise CRAWL_MAX_PER_BRAND)` : null,
-    ARCHIVE_PER_CRAWL > 0 ? `archive: ${archived} ok, ${archiveFailed} failed, ${archivePending} pending` : null,
+    archivePending ? `${archivePending} product URLs queued for the separate archive job` : null,
   ]
     .filter(Boolean)
     .join(" · ");
@@ -738,9 +673,7 @@ export async function runCrawl(opts: CrawlOptions = {}): Promise<CrawlSummary> {
 
   const summary: CrawlSummary = { runId: run.id, countries, newItems, priceChanges, errors, items };
   if (state.truncated.length) summary.truncated = state.truncated.length;
-  if (archived || archiveFailed || archivePending) {
-    summary.archived = archived;
-    summary.archiveFailed = archiveFailed;
+  if (archivePending) {
     summary.archivePending = archivePending;
   }
   return summary;

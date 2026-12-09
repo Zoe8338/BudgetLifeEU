@@ -15,6 +15,10 @@ services:
       - budgetlife-data:/app/data
     environment:
       DATABASE_URL: file:/app/data/budgetlife.db
+      # Use the existing public Lidl catalog API; BudgetLife.eu does not
+      # crawl Lidl storefront pages during a storefront sync.
+      LIDLR_API_BASE_URL: "${LIDLR_API_BASE_URL:-https://lidlr.unifiedberets.com/api/products}"
+      LIDLR_API_DELAY_MS: "${LIDLR_API_DELAY_MS:-750}"
       # Weekly full crawl + daily tracking evaluation run inside the container by default.
       # Set to "1" to disable the scheduler and drive crawls yourself.
       SCHEDULER_DISABLED: ""
@@ -69,8 +73,6 @@ services:
       # archive is impossible. Set either to "0" for fully static snapshots.
       ARCHIVE_BROWSER: "${ARCHIVE_BROWSER:-1}"
       ARCHIVE_INTERACTIVE: "${ARCHIVE_INTERACTIVE:-1}"
-      # pages archived per crawl pass (min capacity 2,000; 0 disables archive-while-crawl)
-      ARCHIVE_PER_CRAWL: "${ARCHIVE_PER_CRAWL:-2000}"
       # polite pause between archive captures in bulk/crawl passes (ms)
       ARCHIVE_DELAY_MS: "${ARCHIVE_DELAY_MS:-1000}"
 

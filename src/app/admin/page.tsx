@@ -199,7 +199,7 @@ async function Jobs({ page }: { page: number }) {
       <form action={adminRunJob} className="card" style={{ padding: 14, display: "grid", gap: 8 }}>
         <input type="hidden" name="job" value="crawl-all" />
         <strong>Crawl all storefronts</strong>
-        <span className="meta">Full crawl of every enabled country (leaflets are fetched separately or by the scheduler).</span>
+        <span className="meta">Syncs Lidl listings from the Lidlr API and crawls the other retailer catalogs. It never visits product pages; run the separate archive crawl from the Archives tab for page snapshots.</span>
         {confirmBox}
         <button className="button" type="submit">Start crawl (all)</button>
       </form>

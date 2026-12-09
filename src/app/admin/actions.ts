@@ -90,6 +90,7 @@ async function runAdminJob(formData: FormData) {
           await runAllCrawls({
             countries: [cc],
             source: "admin",
+            maxItemsPerStore: max,
             shouldStop: job.cancelled,
             onProgress: job.progress,
             // product-level live state for the Jobs-tab crawl panel
@@ -104,6 +105,7 @@ async function runAdminJob(formData: FormData) {
           await runAllCrawls({
             countries: undefined,
             source: "admin",
+            maxItemsPerStore: max,
             shouldStop: job.cancelled,
             onProgress: job.progress,
             onState: job.progressState,

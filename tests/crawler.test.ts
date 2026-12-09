@@ -118,7 +118,7 @@ after(async () => {
 
 // ---- Test A: specific-country crawl -----------------------------------------
 
-test("A: Portugal-only crawl fetches PT results, ingests incrementally, archives PT pages only", async () => {
+test("A: Portugal-only crawl ingests PT results and queues page URLs without fetching pages", async () => {
   resetMocks();
   pages.set("PT|PARKSIDE|0", { numFound: 3, items: [item("A1", "PT"), item("A2", "PT"), item("A3", "PT")] });
   const { states, onState } = stateCollector();
@@ -133,13 +133,8 @@ test("A: Portugal-only crawl fetches PT results, ingests incrementally, archives
   assert.deepEqual(searchCalls.map((c) => c.cc), ["PT"]);
   assert.deepEqual(searchCalls.map((c) => c.offset), [0]);
 
-  // each product's PT page archived immediately after ingestion
-  assert.equal(captureCalls.length, 3);
-  assert.deepEqual(captureCalls.map((c) => c.erp), ["A1", "A2", "A3"]);
-  for (const c of captureCalls) {
-    assert.equal(c.countryCode, "PT");
-    assert.ok(c.url.startsWith("https://www.lidl.pt/"));
-  }
+  // Product pages are not fetched during a crawl.
+  assert.equal(captureCalls.length, 0);
 
   // country-specific listing rows with prices
   const listings = await prisma.listing.findMany({ where: { erpNumber: { in: ["A1", "A2", "A3"] } } });
@@ -150,12 +145,13 @@ test("A: Portugal-only crawl fetches PT results, ingests incrementally, archives
   const last = states[states.length - 1];
   assert.equal(last.truncated.length, 0);
   assert.equal(last.ingestion.processed, 3);
-  assert.equal(last.archive.captured, 3);
+  assert.equal(last.archive.captured, 0);
+  assert.equal(last.archive.pending, 3);
 });
 
 // ---- Test B: incremental processing order -----------------------------------
 
-test("B: product 1 is ingested+archived before product 2; next page only after the batch", async () => {
+test("B: products are ingested before the next search page, without page captures", async () => {
   resetMocks();
   // two pages of two products each (offset advances by page size)
   pages.set("PT|PARKSIDE|0", { numFound: 4, items: [item("B1", "PT"), item("B2", "PT")] });
@@ -178,28 +174,17 @@ test("B: product 1 is ingested+archived before product 2; next page only after t
     deps,
   });
 
-  // the exact pipeline order: search → (ingest+archive)×batch → next search
-  assert.deepEqual(order, [
-    "search:PT:PARKSIDE:0",
-    "capture:PT:B1", // ingest events land before the capture via onState; assert relative order below
-    "capture:PT:B2",
-    "search:PT:PARKSIDE:2",
-    "capture:PT:B3",
-    "capture:PT:B4",
-  ]);
-  // product order preserved and interleaved before captures of the NEXT product
+  // Search pages are fetched sequentially; no page capture is part of this job.
+  assert.deepEqual(order, ["search:PT:PARKSIDE:0", "search:PT:PARKSIDE:2"]);
+  assert.equal(captureCalls.length, 0);
+  // product order is preserved across pages
   assert.deepEqual(ingests, ["B1", "B2", "B3", "B4"]);
-  // first archive did not wait for all pages/brands: capture B1 happens while
-  // page 2 is still unfetched
-  assert.ok(order.indexOf("capture:PT:B1") < order.indexOf("search:PT:PARKSIDE:2"));
-  // every ingest of page 1 is reported before page 2 is requested
-  assert.ok(order.indexOf("capture:PT:B2") < order.indexOf("search:PT:PARKSIDE:2"));
-  // activity feed: newest first, ingest+archive distinguishable
+  // activity feed distinguishes ingestion from URL registration for the archive job
   const top = states[states.length - 1].recent;
   assert.ok(top.length >= 2);
   const ingestEvents = eventsFor(states, "B1", "ingest");
   assert.ok(ingestEvents.some((e) => e.status === "created"));
-  assert.ok(eventsFor(states, "B1", "archive").some((e) => e.status === "captured"));
+  assert.ok(eventsFor(states, "B1", "archive").some((e) => e.status === "pending"));
 });
 
 // ---- Test C: all-country coverage + complete pagination ---------------------
@@ -221,11 +206,8 @@ test("C: all-country crawl processes every enabled country and brand with full p
   assert.deepEqual(ccSequence, ["DE", "ES", "PT"]);
   // pagination continued until numFound was reached (PT page 2 fetched)
   assert.ok(searchCalls.some((c) => c.cc === "PT" && c.offset === 2));
-  // each product archived with its OWN country's URL
-  for (const call of captureCalls) {
-    assert.equal(call.countryCode, call.erp.split("-")[1]);
-  }
-  assert.equal(captureCalls.length, 7);
+  // The crawl does not fetch any of the product pages.
+  assert.equal(captureCalls.length, 0);
   const last = states[states.length - 1];
   assert.equal(last.discovery.countriesDone, 3);
   assert.equal(last.ingestion.processed, 7);
@@ -240,9 +222,9 @@ test("D: same ERP in PT+DE+ES reuses one Product record with three independent l
     items: [item("SHARED-D", cc, { price, url: `/p/shared-d-${cc.toLowerCase()}` })],
   });
   mk("PT", 10); // 1st run: PT
-  const ptWindow = [searchCalls.length, captureCalls.length];
+  const ptWindow = searchCalls.length;
   await runCrawl({ countries: ["PT"], brands: ["parkside"], source: "test", deps });
-  const ptSearches = searchCalls.slice(ptWindow[0]).map((c) => c.cc);
+  const ptSearches = searchCalls.slice(ptWindow).map((c) => c.cc);
   mk("DE", 8); // 2nd run: DE — must NOT query PT
   const deWindow = searchCalls.length;
   await runCrawl({ countries: ["DE"], brands: ["parkside"], source: "test", deps });
@@ -269,15 +251,11 @@ test("D: same ERP in PT+DE+ES reuses one Product record with three independent l
     assert.equal(snaps.length, 1);
     assert.equal(snaps[0].price, l.currentPrice);
   }
-  // each country archived its own URL; the first crawl never touched the others
+  // Crawls register the local listing URLs without requesting any product page.
   assert.deepEqual(deSearches, ["DE"]);
   assert.ok(ptSearches.every((c) => c === "PT"));
   const sharedCaptures = captureCalls.filter((c) => c.erp === "SHARED-D");
-  assert.equal(sharedCaptures.length, 3, "each country captured its own page");
-  assert.deepEqual(
-    sharedCaptures.map((c) => c.url).sort(),
-    ["https://www.lidl.de/p/shared-d-de", "https://www.lidl.es/p/shared-d-es", "https://www.lidl.pt/p/shared-d-pt"],
-  );
+  assert.equal(sharedCaptures.length, 0, "page capture belongs to the separate archive job");
 });
 
 // ---- Test E: different ERPs are never auto-merged ---------------------------
@@ -298,10 +276,9 @@ test("E: similar titles with different ERPs stay separate products", async () =>
 
 // ---- Test F: archive failure does not stop ingestion ------------------------
 
-test("F: archive failure is recorded, ingestion continues with the next product, backoff bookkeeping intact", async () => {
+test("F: ingestion completes without calling the page archive capture", async () => {
   resetMocks();
   pages.set("PT|PARKSIDE|0", { numFound: 3, items: [item("F1", "PT"), item("F2", "PT"), item("F3", "PT")] });
-  captureBehavior = (c) => (c.erp === "F2" ? { ok: false, error: "boom — capture failed" } : { ok: true });
   const { states, onState } = stateCollector();
 
   const summary = await runCrawl({ countries: ["PT"], brands: ["parkside"], source: "test", onState, deps });
@@ -311,14 +288,14 @@ test("F: archive failure is recorded, ingestion continues with the next product,
   const f2 = await prisma.listing.findUnique({ where: { erpNumber_countryCode: { erpNumber: "F2", countryCode: "PT" } } });
   assert.ok(f2, "F2 listing ingested despite archive failure");
   assert.ok(await prisma.snapshot.findFirst({ where: { erpNumber: "F2" } }));
-  // F3 processed after the failure
-  assert.ok(order.indexOf("capture:PT:F3") > order.indexOf("capture:PT:F2"));
-  // failure visible in progress: counters + activity feed
+  // Every item was ingested and no page capture was attempted.
+  assert.equal(captureCalls.length, 0);
   const last = states[states.length - 1];
-  assert.equal(last.archive.failed, 1);
-  assert.equal(last.archive.captured, 2);
+  assert.equal(last.archive.failed, 0);
+  assert.equal(last.archive.captured, 0);
+  assert.equal(last.archive.pending, 3);
   const failEvents = eventsFor(states, "F2", "archive");
-  assert.ok(failEvents.some((e) => e.status === "failed" && e.detail?.includes("boom")));
+  assert.ok(failEvents.some((e) => e.status === "pending"));
 
   // real captureArchive with the network disabled: failure must be recorded on
   // the registry row (lastError + failCount) — the backoff/retry data — and
@@ -334,23 +311,23 @@ test("F: archive failure is recorded, ingestion continues with the next product,
 
 // ---- Test G: archive budget exhaustion --------------------------------------
 
-test("G: budget exhausted → ingestion continues, URLs stay registered+pending, archive-only job can drain them", async () => {
+test("G: crawl only queues URLs; the separate archive-only job can drain them", async () => {
   resetMocks();
   pages.set("PT|PARKSIDE|0", { numFound: 4, items: [item("G1", "PT"), item("G2", "PT"), item("G3", "PT"), item("G4", "PT")] });
   const { states, onState } = stateCollector();
 
-  const summary = await runCrawl({ countries: ["PT"], brands: ["parkside"], source: "test", archiveBudget: 2, onState, deps });
+  const summary = await runCrawl({ countries: ["PT"], brands: ["parkside"], source: "test", onState, deps });
 
   // ingestion NEVER stopped
   assert.equal(summary.items, 4);
   const last = states[states.length - 1];
-  assert.equal(last.archive.attempts, 2);
-  assert.equal(last.archive.captured, 2);
-  assert.equal(last.archive.pending, 2);
+  assert.equal(last.archive.attempts, 0);
+  assert.equal(last.archive.captured, 0);
+  assert.equal(last.archive.pending, 4);
   assert.equal(last.ingestion.processed, 4);
   // pending status visible in the activity feed (latest snapshot's ring)
   const pendingEvents = last.recent.filter((e) => e.op === "archive" && e.status === "pending");
-  assert.equal(pendingEvents.length, 2);
+  assert.equal(pendingEvents.length, 4);
 
   // all four URLs registered (capture deferred ≠ unregistered)
   const urls = await prisma.archivedUrl.findMany({ where: { erpNumber: { in: ["G1", "G2", "G3", "G4"] }, countryCode: "PT" } });
@@ -366,7 +343,7 @@ test("G: budget exhausted → ingestion continues, URLs stay registered+pending,
 
 // ---- Test H: admin progress (structured state + persistence) ----------------
 
-test("H: live progress — current country/brand/ERP visible, ingestion vs archive distinct, state JSON persists", async () => {
+test("H: live progress shows listing ingestion; webpage capture remains a separate job", async () => {
   resetMocks();
   pages.set("PT|PARKSIDE|0", { numFound: 2, items: [item("H1", "PT"), item("H2", "PT")] });
   const { states, onState } = stateCollector();
@@ -377,11 +354,12 @@ test("H: live progress — current country/brand/ERP visible, ingestion vs archi
   const withErp = states.filter((s) => s.current.erp);
   assert.ok(withErp.length > 0);
   assert.ok(withErp.some((s) => s.current.country === "PT" && s.current.brand === "parkside" && s.current.erp === "H1"));
-  assert.ok(withErp.some((s) => /archiving product page/.test(s.current.operation)));
-  // ingestion and archive counters are separately tracked
+  assert.ok(withErp.some((s) => /saving product/.test(s.current.operation)));
+  // URLs are queued, but no archive attempt is made by this job.
   const last = states[states.length - 1];
   assert.equal(last.ingestion.processed, 2);
-  assert.equal(last.archive.captured, 2);
+  assert.equal(last.archive.captured, 0);
+  assert.equal(last.archive.pending, 2);
   // chronological activity, newest first, actual completed operations
   const evs = last.recent;
   assert.ok(evs.length >= 4);
@@ -426,7 +404,7 @@ test("H2: CrawlLivePanel renders counters + activity feed from persisted state",
   const state: CrawlState = {
     startedAt: new Date().toISOString(),
     elapsedMs: 4200,
-    current: { country: "PT", brand: "parkside", query: "PARKSIDE", page: 1, operation: "PT → parkside → archiving product page — ERP 123", erp: "123", title: "PARKSIDE drill", url: "https://www.lidl.pt/p/123", archiveStatus: "captured" },
+    current: { country: "PT", brand: "parkside", query: "PARKSIDE", page: 1, operation: "PT → parkside → product 40 processed — ERP 123", erp: "123", title: "PARKSIDE drill", url: "https://www.lidl.pt/p/123", archiveStatus: "pending" },
     discovery: { countriesDone: 1, countriesTotal: 3, brandsDone: 2, pagesFetched: 5, productsFetched: 42 },
     ingestion: { processed: 40, created: 10, updated: 30, newListings: 38, updatedListings: 2, priceChanges: 4, skipped: 2, failures: 0 },
     archive: { attempts: 38, captured: 30, reused: 5, failed: 1, notFound: 2, pending: 0, noUrl: 0, budgetLeft: 1962 },
@@ -440,12 +418,12 @@ test("H2: CrawlLivePanel renders counters + activity feed from persisted state",
     React.createElement(CrawlLivePanel, { job: { name: "crawl PT", startedAt: new Date() }, crawlState: JSON.stringify(state) }),
   );
   assert.ok(html.includes("Product ingestion"));
-  assert.ok(html.includes("Archiving"));
+  assert.ok(html.includes("Page archive queue"));
   assert.ok(html.includes("Recent activity"));
   assert.ok(html.includes("ERP 123"));
   assert.ok(html.includes("captured"));
   assert.ok(html.includes("truncated"), "truncation warning rendered");
-  assert.ok(html.includes("budget left"));
+  assert.ok(html.includes("URLs queued for archive job"));
 });
 
 // ---- Test I: existing data preserved ----------------------------------------

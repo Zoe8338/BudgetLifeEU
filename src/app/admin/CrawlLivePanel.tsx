@@ -4,7 +4,7 @@ import type { CrawlState, CrawlEvent } from "@/lib/lidl/crawler";
 // Live product-level crawl progress for the admin Jobs tab. Renders the
 // structured CrawlState JSON the crawler reports while it runs (persisted in
 // JobRun.crawlState, so refreshing the page cannot lose it): current
-// operation, discovery/ingestion/archive counters and a chronological recent
+// operation, discovery/ingestion counters and a chronological recent
 // activity feed.
 function isCrawlState(v: unknown): v is CrawlState {
   if (!v || typeof v !== "object") return false;
@@ -87,7 +87,7 @@ export function CrawlLivePanel({ job, crawlState }: { job: { name: string; start
                   <span style={{ overflowWrap: "anywhere" }}>{state.current.url}</span>
                 </>
               ) : null}
-              {state.current.archiveStatus ? ` · archive: ${state.current.archiveStatus}` : ""}
+              {state.current.archiveStatus === "pending" ? " · product URL queued for the separate archive job" : ""}
             </p>
           ) : null}
 
@@ -122,16 +122,10 @@ export function CrawlLivePanel({ job, crawlState }: { job: { name: string; start
               </div>
             </div>
             <div className="card" style={{ padding: 10 }}>
-              <div className="meta" style={{ fontWeight: 700 }}>Archiving</div>
+              <div className="meta" style={{ fontWeight: 700 }}>Page archive queue</div>
               <div style={{ display: "flex", gap: 18, flexWrap: "wrap", marginTop: 6 }}>
-                <Counter label="attempts" value={state.archive.attempts} />
-                <Counter label="captured" value={state.archive.captured} />
-                <Counter label="reused" value={state.archive.reused} />
-                <Counter label="failed" value={state.archive.failed} />
-                <Counter label="not found" value={state.archive.notFound} />
-                <Counter label="pending (budget)" value={state.archive.pending} />
-                <Counter label="no url" value={state.archive.noUrl} />
-                <Counter label="budget left" value={state.archive.budgetLeft} />
+                <Counter label="URLs queued for archive job" value={state.archive.pending} />
+                <Counter label="products without a page URL" value={state.archive.noUrl} />
               </div>
             </div>
           </div>
@@ -157,7 +151,7 @@ export function CrawlLivePanel({ job, crawlState }: { job: { name: string; start
             </table>
           </div>
           <p className="meta" style={{ marginTop: 6 }}>
-            Pending archive URLs stay registered and are captured by the next archive-only job (Archives tab → Start archive crawl).
+            This crawl did not fetch product pages. Queued URLs are captured only when you start the separate archive job (Archives tab → Start archive crawl).
           </p>
         </>
       )}

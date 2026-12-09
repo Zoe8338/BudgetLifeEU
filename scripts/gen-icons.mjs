@@ -1,4 +1,4 @@
-// Generates the PWA icons: a rounded Material-blue square with a white "L"
+// Generates the PWA icons: a rounded Material-blue square with a white "B"
 // drawn as pixel rectangles (no font rendering needed). Idempotent — run via
 // `npm run icons` when rebranding.
 //   node scripts/gen-icons.mjs
@@ -54,7 +54,7 @@ function png(size, painter) {
   ]);
 }
 
-// blue background, rounded corners; white "L" = vertical stem + foot
+// blue background, rounded corners; white block "B" for BudgetLife.eu
 const BG = [0x0b, 0x57, 0xd0, 255];
 const FG = [255, 255, 255, 255];
 
@@ -67,13 +67,18 @@ function icon(x, y, s) {
     const cy = rad - dy;
     if (cx * cx + cy * cy > rad * rad) return [0, 0, 0, 0];
   }
-  const t = s * 0.16;
-  const x0 = s * 0.32;
-  const y0 = s * 0.22;
-  const y1 = s * 0.78;
-  const x1 = s * 0.68;
+  const t = s * 0.14;
+  const x0 = s * 0.27;
+  const x1 = s * 0.73;
+  const y0 = s * 0.20;
+  const y1 = s * 0.80;
+  const ym = (y0 + y1) / 2;
   if (x >= x0 && x <= x0 + t && y >= y0 && y <= y1) return FG;
+  if (x >= x0 && x <= x1 && y >= y0 && y <= y0 + t) return FG;
+  if (x >= x0 && x <= x1 && y >= ym - t / 2 && y <= ym + t / 2) return FG;
   if (x >= x0 && x <= x1 && y >= y1 - t && y <= y1) return FG;
+  if (x >= x1 - t && x <= x1 && y >= y0 && y <= ym) return FG;
+  if (x >= x1 - t && x <= x1 && y >= ym && y <= y1) return FG;
   return BG;
 }
 

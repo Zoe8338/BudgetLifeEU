@@ -3,7 +3,6 @@ import { PrismaClient } from "@prisma/client";
 import { safeFetch } from "../net.ts";
 import { upsertRetailerItem } from "../lidl/crawler.ts";
 import type { LidlItem } from "../lidl/client.ts";
-import { captureArchive } from "../archives.ts";
 import { KAUFLAND_OWN_BRANDS, LEROY_OWN_BRANDS, RETAILERS, type RetailerCode, type RetailerMarket } from "./catalog.ts";
 import type { CountryConfig } from "../lidl/catalog.ts";
 
@@ -408,7 +407,6 @@ export async function runRetailerCrawl(opts: RetailerCrawlOptions = {}): Promise
             done++;
             if (result.isNew) newItems++;
             if (result.priceChanged) priceChanges++;
-            await captureArchive({ erp: item.erpNumber, url, countryCode: store.code }).catch(() => null);
             opts.onProgress?.(`${retailer.name} ${store.code} · ${item.erpNumber} · ${item.title.slice(0, 70)}`);
           }
         } catch (error) {
