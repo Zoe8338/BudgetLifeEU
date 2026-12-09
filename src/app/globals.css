@@ -139,6 +139,25 @@ header.site .inner {
   flex-wrap: wrap;
 }
 
+.pwa-install { white-space: nowrap; }
+.pwa-help { position: relative; }
+.pwa-help summary { list-style: none; cursor: pointer; white-space: nowrap; }
+.pwa-help summary::-webkit-details-marker { display: none; }
+.pwa-help p {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 10px);
+  right: 0;
+  width: min(280px, calc(100vw - 32px));
+  margin: 0;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-2);
+}
+
 /* Header search (desktop + tablet) */
 .header-search {
   display: flex;

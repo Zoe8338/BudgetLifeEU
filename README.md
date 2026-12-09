@@ -46,6 +46,13 @@ Kaufland coverage follows its eight online retail markets listed above.
   → Start archive crawl to capture registered product pages as a separate
   job.
 
+## Install as an app
+
+Open BudgetLife.eu over HTTPS and use the **Install app** button or your browser's
+Install / Add to Home Screen menu. On iPhone or iPad, use Safari's Share menu and
+choose **Add to Home Screen**. The app includes a lightweight offline screen; live
+catalog and account features need an internet connection.
+
 Crawling depends on each retailer's public site structure and availability.
 Retailer listings and prices can change, and some products or markets may not
 be exposed by a store's online catalog. The crawler stores snapshots; it does

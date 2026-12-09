@@ -8,26 +8,25 @@ import { dictFor } from "@/lib/i18n/dictionaries";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { SiteNav } from "@/components/SiteNav";
 import { LanguagePicker } from "@/components/LanguagePicker";
+import { PwaInstall } from "@/components/PwaInstall";
 import "./globals.css";
 
 export const metadata: Metadata = {
   metadataBase: new URL(process.env.SITE_URL || "http://localhost:3000"),
   title: {
-    default: "BudgetLife.eu — Lidl EU price tracker (Parkside, Crivit, SilverCrest, Livarno…)",
+    default: "BudgetLife.eu — European value finder",
     template: "%s",
   },
   description:
-    "Track prices, new items and weekly in-store deals for Parkside, Esmara, Crivit, Cien, SilverCrest (Personal Care & Kitchen Tools), Livarno, Livery and Dentalux across every EU Lidl online shop — with EUR-converted prices, leaflet archive and product manuals.",
+    "Compare non-food products, prices, brands and deals from Lidl, Action, Continente, Leroy Merlin and Kaufland across Europe.",
   keywords: [
-    "lidl price tracker",
-    "parkside price tracker",
-    "lidl deals",
-    "lidl leaflet archive",
-    "crivit catalog",
-    "silvercrest price history",
-    "livarno",
-    "ultimate speed",
-    "lidl eu price comparison",
+    "BudgetLife.eu",
+    "European product price comparison",
+    "non-food product finder",
+    "Action prices",
+    "Lidl prices",
+    "Kaufland Parkside",
+    "Leroy Merlin brands",
   ],
   openGraph: { siteName: "BudgetLife.eu", type: "website" },
   appleWebApp: { capable: true, title: "BudgetLife.eu", statusBarStyle: "default" },
@@ -92,6 +91,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             <div className="spacer" />
             <LanguagePicker current={locale} options={langOptions} label={tr("header.language")} />
             <ThemeToggle />
+            <PwaInstall />
             {user ? (
               <div className="userbar">
                 {/* For admins the email chip itself is the way into /admin —
