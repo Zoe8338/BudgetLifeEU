@@ -255,6 +255,12 @@ nav.main a.active { background: var(--accent-soft); color: var(--accent); }
 .spacer { flex: 1; }
 .userbar { display: flex; align-items: center; gap: 10px; }
 
+/* Keep the PWA install affordance in the compact/mobile navigation only. */
+@media (min-width: 901px) {
+  .pwa-install,
+  .pwa-help { display: none !important; }
+}
+
 /* Website language selector — never shrink or clip; distinct from the
    country context shown inside listings */
 .lang-picker { display: flex; align-items: center; flex: none; }
