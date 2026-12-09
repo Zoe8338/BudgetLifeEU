@@ -50,10 +50,13 @@ cd /compose/BudgetLife
 cp .env.example .env
 ```
 
-Edit `.env` before starting. Set `ADMIN_EMAILS` to your email and configure
-`RESEND_API_KEY` or SMTP settings for sign-in codes and notifications. The
-example already sets `SITE_URL=http://localhost:3005` and
-`BUDGETLIFE_PORT=3005`.
+Edit `.env` before starting. Set `ADMIN_EMAILS` to the same email address you
+will use to sign in, configure `RESEND_API_KEY` or SMTP for sign-in codes, and
+set `SITE_URL` to the URL you will use to access the app. The example uses
+`http://localhost:3005` and `BUDGETLIFE_PORT=3005`. Session cookies follow the
+`SITE_URL` scheme: HTTPS URLs use Secure cookies, while direct HTTP access can
+complete sign-in without the browser discarding the session cookie. Use HTTPS
+when exposing the app publicly.
 
 ```bash
 docker compose up -d --build
@@ -107,7 +110,8 @@ with `RETAILER_CRAWL_DELAY_MS`, `RETAILER_MAX_ITEMS_PER_STORE`, and
 Copy `.env.example` to `.env`. Common settings:
 
 - `BUDGETLIFE_PORT`: host port exposed by Compose (default `3005`).
-- `SITE_URL`: public site base URL used in links and messages.
+- `SITE_URL`: URL used in links, messages, and to choose HTTPS-only session
+  cookies. Set it to the app's public HTTPS URL when using a TLS reverse proxy.
 - `ADMIN_EMAILS`: comma-separated admin email allowlist.
 - `RESEND_API_KEY` or `SMTP_HOST`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`:
   email sign-in and notification delivery.

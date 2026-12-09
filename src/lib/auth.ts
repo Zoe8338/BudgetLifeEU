@@ -15,6 +15,20 @@ const CODE_LENGTH = 8;
 // duplicating the constant (keep in sync with CODE_TTL_MS above).
 export const CODE_TTL_MINUTES = CODE_TTL_MS / 60000;
 
+function secureSessionCookie(): boolean {
+  if (process.env.FORCE_INSECURE_COOKIES === "1") return false;
+  // The app is also commonly deployed directly on its configured HTTP port.
+  // A Secure cookie is silently discarded by browsers on HTTP, which makes
+  // every successful sign-in look like a login loop. Use the canonical site
+  // scheme when configured; HTTPS deployments still get Secure cookies.
+  if (process.env.SITE_URL) {
+    try {
+      return new URL(process.env.SITE_URL).protocol === "https:";
+    } catch {}
+  }
+  return process.env.NODE_ENV === "production";
+}
+
 let cachedSecret: Buffer | null = null;
 
 function secret(): Buffer {
@@ -105,7 +119,7 @@ export async function startSession(userId: number) {
   jar.set(COOKIE, token, {
     httpOnly: true,
     sameSite: "lax",
-    secure: process.env.NODE_ENV === "production" && process.env.FORCE_INSECURE_COOKIES !== "1",
+    secure: secureSessionCookie(),
     maxAge: Math.floor(SESSION_ABS_MS / 1000),
     path: "/",
   });
