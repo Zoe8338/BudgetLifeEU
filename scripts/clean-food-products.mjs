@@ -6,23 +6,35 @@ import { PrismaClient } from "@prisma/client";
 
 const prisma = new PrismaClient();
 const FOOD_WORDS = new Set([
-  "food", "grocery", "drink", "frozen", "dairy", "cheese", "yogurt", "milk", "meat", "fish", "fruit", "vegetable",
+  "food", "grocery", "alimento", "alimentos", "hrana", "drink", "frozen", "dairy", "cheese", "yogurt", "milk", "meat", "fish", "fruit", "vegetable",
   "snack", "biscuit", "cookie", "chocolate", "cereal", "rice", "sugar", "coffee", "tea", "juice", "soda", "beer",
   "wine", "sauce", "soup", "pepsi", "vallado", "vitalis", "trolli", "lindt", "haribo", "pringles", "oreo", "takis",
   "chio", "dulcesol", "racao", "sumo", "suco", "cha", "queijo", "leite", "carne", "peixe", "fruta", "arroz",
   "acucar", "cafe", "cerveja", "vinho", "azeite", "molho", "sopa", "croquete",
 ]);
 const FOOD_STEMS = [
-  "aliment", "comest", "bebida", "boisson", "getrank", "napoj", "jedzenie", "jidel", "jedlo", "hrana", "mancare",
+  "comest", "bebida", "boisson", "napoj", "jedzenie", "jidel", "jedlo", "mancare",
   "mercearia", "padaria", "pastelaria", "congelad", "latic", "iogurt", "queijo", "leite", "carne", "peixe", "fruta",
   "legum", "horticol", "bolacha", "biscoit", "chocolat", "cereal", "arroz", "acucar", "cafe", "sumo", "refrigerante",
   "cervej", "vinho", "azeite", "racao", "petisco", "croquet",
 ];
+const FOOD_CATEGORY_WORDS = new Set(["alimentacao", "alimentacion", "alimentation", "comida", "boissons", "getranke", "bebidas", "napoje"]);
 const FOOD_BRANDS = [
   "oliveira da serra", "terra nossa", "pastelaria suica", "olive oil", "oleo alimentar", "pet food", "chupa chups",
   "snacks of the world", "natural happiness", "palazzo regular", "xxl nutrition",
 ];
 const normalizeWords = (values) => values.filter(Boolean).join(" ").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().match(/[a-z0-9]+/g) ?? [];
+const NONFOOD_TITLE_CUES = new Set([
+  "machine", "machines", "maquina", "maquinas", "automat", "batidora", "blender", "mixeur", "mixer", "liquidificador",
+  "cafetier", "cafetiere", "cafetera", "cafeteira", "grinder", "moulin", "molinillo", "molino", "processor", "procesador",
+  "processador", "deshydrator", "deshydrateur", "dehydrator", "deshidratador", "refrigerator", "refrigerador", "fridge", "refrigerateur",
+  "slicer", "rallador", "grater", "rape", "coupe", "press", "moule", "moules", "mold", "mould", "verres", "copos", "vasos",
+  "glasses", "drinkware", "container", "contenedor", "recipiente", "boite", "caja", "storage", "holder", "support",
+  "shelf", "estante", "rangement", "capsule", "station", "ladder", "leiter", "escalera", "escada", "lamp", "lampe",
+  "svietidlo", "luz", "led", "poele", "sarten", "pot", "kettle", "jarro", "chaleira", "teapot", "theiere",
+  "accessoire", "accessory", "acessorio", "utensil", "utensils", "spoon", "spoons", "colher", "colheres", "tijeras",
+  "tool", "tools", "lunchbox",
+]);
 const foodSignalsIn = (value) => {
   const words = normalizeWords([value]);
   const wordSet = new Set(words);
@@ -33,7 +45,11 @@ const foodSignalsIn = (value) => {
   ];
 };
 const foodSignals = (p) => {
+  const titleWords = normalizeWords([p.title, p.titleEn]);
+  if (titleWords.some((word) => NONFOOD_TITLE_CUES.has(word) || word.endsWith("automat"))) return [];
   const fields = [["title", p.title], ["English title", p.titleEn], ["brand", p.brandName], ["category", p.category]];
+  if (normalizeWords([p.category]).some((word) => FOOD_CATEGORY_WORDS.has(word))) return ["category:food-category"];
+
   return [...(p.erpNumber === "CON-8926361" ? ["reported product ID"] : []),
     ...fields.flatMap(([label, value]) => foodSignalsIn(value).map((term) => `${label}:${term}`))];
 };

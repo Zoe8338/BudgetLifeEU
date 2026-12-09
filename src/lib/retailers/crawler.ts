@@ -286,6 +286,7 @@ const ACTION_NEW_PATHS: Record<string, string> = {
   "de-at": "neu", "pl-pl": "nowosci", "cs-cz": "nove", "it-it": "novita", "es-es": "nuevo",
   "sk-sk": "nove", "pt-pt": "novo", "de-ch": "neu", "ro-ro": "nou", "hr-hr": "novo", "sl-si": "novo",
 };
+const ACTION_LISTING_FALLBACKS: Record<string, string[]> = { "pt-pt": ["promocao-semanal"] };
 
 function actionCardItems(html: string, locale: string, store: CountryConfig): LidlItem[] {
   const starts = [...html.matchAll(/<div\b[^>]*data-testid=["']product-card["'][^>]*>/gi)].map((m) => m.index ?? 0);
@@ -323,7 +324,7 @@ async function discoverAction(store: CountryConfig, robots: string, suffixes: st
   const origin = "https://www.action.com";
   const slug = ACTION_NEW_PATHS[store.locale];
   if (!slug) throw new Error(`Action listing path is not configured for ${store.locale}`);
-  const queue = [`${origin}/${store.locale}/${slug}/`];
+  const queue = [`${origin}/${store.locale}/${slug}/`, ...(ACTION_LISTING_FALLBACKS[store.locale] ?? []).map((path) => `${origin}/${store.locale}/${path}/`)];
   const seen = new Set<string>(); const items = new Map<string, LidlItem>(); const failures: string[] = [];
   while (queue.length && seen.size < MAX_CATEGORY_PAGES) {
     const page = queue.shift()!;
@@ -344,16 +345,26 @@ async function discoverAction(store: CountryConfig, robots: string, suffixes: st
   return { items: [...items.values()], pages: seen.size, failures };
 }
 
-async function categoryProductUrls(opts: { roots: string[]; basePrefix: string; suffixes: string[]; robots: string; productTest: (url: string) => boolean; }): Promise<string[]> {
+async function categoryProductUrls(opts: {
+  roots: string[]; basePrefix: string; suffixes: string[]; robots: string; productTest: (url: string) => boolean;
+  onDiscovery?: (stats: { pagesRead: number; issues: string[]; productUrls: number }) => void;
+}): Promise<string[]> {
   const queue = [...opts.roots];
   const seenPages = new Set<string>();
   const products = new Set<string>();
+  const issues: string[] = [];
+  let pagesRead = 0;
   while (queue.length && seenPages.size < MAX_CATEGORY_PAGES) {
     const page = queue.shift()!;
-    if (seenPages.has(page) || !allowedByRobots(opts.robots, page)) continue;
+    if (seenPages.has(page)) continue;
+    if (!allowedByRobots(opts.robots, page)) { issues.push(`${page} · blocked by robots.txt`); continue; }
     seenPages.add(page);
     let html = "";
-    try { html = await getText(page, opts.suffixes); } catch { continue; }
+    try { html = await getText(page, opts.suffixes); pagesRead++; }
+    catch (error) { issues.push(`${page} · ${error instanceof Error ? error.message : String(error)}`); continue; }
+    for (const match of html.matchAll(/(?:https?:\/\/www\.continente\.pt)?(\/produto\/[^\s"'<>\\]+-\d+\.html)/gi)) {
+      try { const url = new URL(decodeHtml(match[1]), page).toString(); if (opts.productTest(url)) products.add(url); } catch { /* malformed embedded product URL */ }
+    }
     for (const link of links(html, page)) {
       const url = new URL(link.url);
       if (!opts.suffixes.some((s) => url.hostname === s || url.hostname.endsWith(`.${s}`))) continue;
@@ -362,14 +373,21 @@ async function categoryProductUrls(opts: { roots: string[]; basePrefix: string; 
     }
     await sleep(CRAWL_DELAY_MS);
   }
+  opts.onDiscovery?.({ pagesRead, issues, productUrls: products.size });
   return [...products];
 }
 
-async function discoverContinente(store: CountryConfig, robots: string): Promise<string[]> {
+async function discoverContinente(store: CountryConfig, robots: string, onProgress?: (line: string) => void): Promise<string[]> {
   const suffixes = ["continente.pt"];
   const root = "https://www.continente.pt/casa-e-jardim/";
   const productTest = (url: string) => new URL(url).hostname === "www.continente.pt" && /\/produto\/[^/?#]+-\d+\.html$/i.test(new URL(url).pathname);
-  return categoryProductUrls({ roots: [root], basePrefix: "/casa-e-jardim/", suffixes, robots, productTest });
+  return categoryProductUrls({ roots: [root], basePrefix: "/casa-e-jardim/", suffixes, robots, productTest,
+    onDiscovery: ({ pagesRead, issues, productUrls }) => {
+      if (!productUrls) {
+        onProgress?.(`Continente ${store.code} · Casa e Jardim read ${pagesRead} category page${pagesRead === 1 ? "" : "s"}, found no product links${issues[0] ? ` · ${issues[0]}` : ""}`);
+      }
+    },
+  });
 }
 
 async function discoverLeroy(store: CountryConfig, robots: string): Promise<string[]> {
@@ -507,15 +525,19 @@ export async function runRetailerCrawl(opts: RetailerCrawlOptions = {}): Promise
       if (retailer.code === "action") {
         const discovered = await discoverAction(store, robots, suffixes);
         for (const failure of discovered.failures) {
-          storeErrors++; output.errors++;
-          storeError = failure.slice(0, 240);
-          opts.onProgress?.(`${retailer.name} ${store.code} · listing unavailable · ${failure}`);
+          if (discovered.items.length) {
+            opts.onProgress?.(`${retailer.name} ${store.code} · primary listing unavailable; alternate listing supplied products · ${failure}`);
+          } else {
+            storeErrors++; output.errors++;
+            storeError = failure.slice(0, 240);
+            opts.onProgress?.(`${retailer.name} ${store.code} · listing unavailable · ${failure}`);
+          }
         }
         actionItems = new Map(discovered.items.map((item) => [item.url!, item]));
         urls = [...actionItems.keys()];
       }
       else if (retailer.code === "continente") {
-        urls = await discoverContinente(store, robots);
+        urls = await discoverContinente(store, robots, opts.onProgress);
       } else if (retailer.code === "leroy-merlin") urls = await discoverLeroy(store, robots);
       else urls = await discoverKaufland(store, robots);
       urls = [...new Set(urls)].filter((url) => allowedByRobots(robots, url));
