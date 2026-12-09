@@ -14,23 +14,23 @@ export async function runAllCrawls(options: AllCrawlOptions = {}): Promise<{
 }> {
   const { retailers, maxItemsPerStore, maxItemsPerBrand, ...lidlOptions } = options;
   let lidl: Awaited<ReturnType<typeof syncLidlFromApi>>;
-  try {
-    lidl = await syncLidlFromApi({
+  const lidlSync = syncLidlFromApi({
       ...lidlOptions,
       maxItemsPerCountry: maxItemsPerStore ?? maxItemsPerBrand,
-    });
-  } catch (error) {
+    }).catch((error) => {
     // Keep the other storefront crawls usable if the optional Lidl API is
     // temporarily unavailable or misconfigured. Never fall back to Lidl pages.
     console.error("Lidlr API sync failed:", error instanceof Error ? error.message : error);
-    lidl = { runId: 0, countries: 0, newItems: 0, priceChanges: 0, errors: 1, items: 0 };
-  }
-  const retailerCrawl = await runRetailerCrawl({
+    return { runId: 0, countries: 0, newItems: 0, priceChanges: 0, errors: 1, items: 0 };
+  });
+  const retailerSync = runRetailerCrawl({
     retailers,
     countries: lidlOptions.countries,
     maxItemsPerStore,
     shouldStop: lidlOptions.shouldStop,
     onProgress: lidlOptions.onProgress,
   });
+  const [lidlResult, retailerCrawl] = await Promise.all([lidlSync, retailerSync]);
+  lidl = lidlResult;
   return { lidl, retailers: retailerCrawl };
 }

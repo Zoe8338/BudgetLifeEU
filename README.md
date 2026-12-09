@@ -124,7 +124,7 @@ Copy `.env.example` to `.env`. Common settings:
   syncs (default: `https://lidlr.unifiedberets.com/api/products`).
 - `LIDLR_API_DELAY_MS`: minimum wait between paginated API requests (default
   `750` ms; the public API is rate-limited).
-- `RETAILER_CRAWL_CONCURRENCY`: simultaneous retailer markets (default `4`,
+- `RETAILER_CRAWL_CONCURRENCY`: simultaneous storefront markets (default `4`,
   maximum `12`). Lower this if a VM or retailer site needs less parallel load.
 - `ADMIN_EMAILS`: comma-separated admin email allowlist.
 - `RESEND_API_KEY` or `SMTP_HOST`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`:

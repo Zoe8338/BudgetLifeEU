@@ -8,7 +8,23 @@ const PAGE_SIZE = 200;
 const MEDIA_PAGE_SIZE = 1000;
 const MAX_MEDIA_SCAN = 20_000;
 const REQUEST_DELAY_MS = Math.max(600, Number(process.env.LIDLR_API_DELAY_MS || 750));
+const configuredConcurrency = Number(process.env.RETAILER_CRAWL_CONCURRENCY || 4);
+const COUNTRY_CONCURRENCY = Number.isFinite(configuredConcurrency) ? Math.max(1, Math.min(12, Math.floor(configuredConcurrency))) : 4;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+let requestGate: Promise<void> = Promise.resolve();
+let nextRequestAt = 0;
+
+async function waitForRequestSlot(): Promise<void> {
+  let release!: () => void;
+  const slot = new Promise<void>((resolve) => { release = resolve; });
+  const previous = requestGate;
+  requestGate = previous.then(() => slot);
+  await previous;
+  const wait = nextRequestAt - Date.now();
+  if (wait > 0) await sleep(wait);
+  nextRequestAt = Date.now() + REQUEST_DELAY_MS;
+  release();
+}
 
 type ApiProduct = {
   erpNumber?: string;
@@ -45,6 +61,7 @@ function apiUrl(): URL {
 async function fetchPage(url: URL, shouldStop?: () => boolean): Promise<ApiPage> {
   for (let attempt = 0; attempt < 5; attempt++) {
     if (shouldStop?.()) throw new Error("Cancelled");
+    await waitForRequestSlot();
     const response = await fetch(url, {
       headers: { accept: "application/json", "user-agent": "BudgetLife.eu/1.0 (Lidl catalog sync)" },
       signal: AbortSignal.timeout(30_000),
@@ -83,6 +100,8 @@ export async function syncLidlFromApi(opts: CrawlOptions & { maxItemsPerCountry?
         // Lidlr's public API provides titles/prices. Lidl's public JSON search
         // API supplies the missing image and canonical store URL, without
         // requesting or archiving a product webpage.
+        if (opts.shouldStop?.()) { catalog.complete = true; break; }
+        await waitForRequestSlot();
         const page = await searchPage({ country, offset: catalog.offset, fetchsize: MEDIA_PAGE_SIZE });
         for (const item of page.items) catalog.items.set(item.erpNumber, item);
         catalog.scanned += page.items.length;
@@ -123,8 +142,8 @@ export async function syncLidlFromApi(opts: CrawlOptions & { maxItemsPerCountry?
     report();
   };
 
-  for (const country of selected) {
-    if (opts.shouldStop?.()) break;
+  const syncCountry = async (country: (typeof selected)[number]) => {
+    if (opts.shouldStop?.()) return;
     countries++;
     state.current.country = country.code;
     state.current.brand = brands?.join(",") ?? null;
@@ -202,7 +221,17 @@ export async function syncLidlFromApi(opts: CrawlOptions & { maxItemsPerCountry?
     }
     state.discovery.countriesDone++;
     report();
-  }
+  };
+
+  let nextCountry = 0;
+  const workerCount = Math.min(COUNTRY_CONCURRENCY, selected.length);
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    while (!opts.shouldStop?.()) {
+      const index = nextCountry++;
+      if (index >= selected.length) return;
+      await syncCountry(selected[index]);
+    }
+  }));
 
   const notes = [`${items} Lidl listings synced from Lidlr API`, errors ? `${errors} errors` : null].filter(Boolean).join(" · ");
   await prisma.crawlRun.update({ where: { id: run.id }, data: { finishedAt: new Date(), countries, newItems, priceChanges, errors, notes } });
