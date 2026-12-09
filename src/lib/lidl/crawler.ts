@@ -290,7 +290,7 @@ export async function upsertRetailerItem(
   // Register the source URL for the separate archive job. This is a local,
   // idempotent database write only; crawls never fetch or capture product
   // pages. Archive jobs process the registered URLs on explicit request.
-  if (data.url) {
+  if (data.url && retailerCode !== "action") {
     try {
       await ensureArchivedUrl({
         url: data.url,

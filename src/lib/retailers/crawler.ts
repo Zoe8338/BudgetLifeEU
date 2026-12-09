@@ -280,9 +280,54 @@ function links(html: string, pageUrl: string): { text: string; url: string }[] {
   return out;
 }
 
-function actionProducts(urls: string[], locale: string): string[] {
-  const prefix = `/${locale}/p/`;
-  return urls.filter((u) => { const url = new URL(u); return url.hostname === "www.action.com" && url.pathname.startsWith(prefix) && /\/p\/\d+\//.test(url.pathname) && !url.search; });
+function actionCardItems(html: string, locale: string, store: CountryConfig): LidlItem[] {
+  const starts = [...html.matchAll(/<div\b[^>]*data-testid=["']product-card["'][^>]*>/gi)].map((m) => m.index ?? 0);
+  const items: LidlItem[] = [];
+  const field = (card: string, testId: string): string | undefined => {
+    const re = new RegExp(`<[^>]*data-testid=["']${testId}["'][^>]*>([\\s\\S]*?)<\\/[^>]+>`, "i");
+    return cleanText(re.exec(card)?.[1]);
+  };
+  for (let i = 0; i < starts.length; i++) {
+    const card = html.slice(starts[i], starts[i + 1] ?? html.length);
+    const hrefs = [...card.matchAll(/<a\b[^>]*href=["']([^"']+)["'][^>]*>/gi)].map((m) => decodeHtml(m[1]));
+    const path = hrefs.find((href) => new RegExp(`^/${locale}/p/\\d+/`).test(href));
+    const id = path && new RegExp(`^/${locale}/p/(\\d+)/`).exec(path)?.[1];
+    if (!id) continue;
+    const title = field(card, "product-card-title") ?? field(card, "product-card-description");
+    if (!title || title.length < 3) continue;
+    const img = [...card.matchAll(/<(?:img|source)\b([^>]+)>/gi)].map((m) => attributes(m[1]))
+      .flatMap((a) => [a.src, a["data-src"], a["data-lazy-src"], a.srcset?.split(",")[0].trim().split(/\s+/)[0]])
+      .find((src) => src && /^https:\/\//i.test(src));
+    const imageUrl = img ? decodeHtml(img) : undefined;
+    const whole = field(card, "product-price-whole");
+    const fraction = field(card, "product-price-fraction");
+    const price = whole ? money(`${whole}${fraction ? `.${fraction}` : ""}`) : money(field(card, "product-price"));
+    const url = new URL(path!, "https://www.action.com").toString();
+    const brandName = title.split(/[\s®™]+/)[0]?.replace(/[®™]$/, "");
+    items.push({ erpNumber: `ACT-${id}`, title: title.slice(0, 500), brandName,
+      brandSlug: brandName?.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, ""),
+      description: field(card, "product-card-description"), imageUrl, images: imageUrl ? [imageUrl] : undefined,
+      url, price, currency: store.currency, online: true, stockOk: true });
+  }
+  return items;
+}
+
+async function discoverAction(store: CountryConfig, robots: string, suffixes: string[]): Promise<{ items: LidlItem[]; pages: number }> {
+  const origin = "https://www.action.com";
+  const queue = [`${origin}/${store.locale}/nieuw/`, `${origin}/${store.locale}/weekactie/`];
+  const seen = new Set<string>(); const items = new Map<string, LidlItem>();
+  while (queue.length && seen.size < MAX_CATEGORY_PAGES) {
+    const page = queue.shift()!;
+    if (seen.has(page) || !allowedByRobots(robots, page)) continue;
+    seen.add(page);
+    const html = await getText(page, suffixes);
+    for (const item of actionCardItems(html, store.locale, store)) items.set(item.erpNumber, item);
+    for (const match of html.matchAll(/href=["']([^"']*[?&]page=\d+[^"']*)["']/gi)) {
+      try { const next = new URL(decodeHtml(match[1]), page); next.hash = ""; if (next.origin === origin && next.pathname.startsWith(`/${store.locale}/`) && !seen.has(next.toString())) queue.push(next.toString()); } catch { /* malformed pagination link */ }
+    }
+    await sleep(CRAWL_DELAY_MS);
+  }
+  return { items: [...items.values()], pages: seen.size };
 }
 
 async function categoryProductUrls(opts: { roots: string[]; basePrefix: string; suffixes: string[]; robots: string; productTest: (url: string) => boolean; }): Promise<string[]> {
@@ -306,18 +351,28 @@ async function categoryProductUrls(opts: { roots: string[]; basePrefix: string; 
   return [...products];
 }
 
-async function discoverAction(store: CountryConfig, robots: string): Promise<string[]> {
-  const suffixes = ["action.com"];
-  const seeds = sitemapsFromRobots(robots, `https://www.action.com/${store.locale}/language-sitemap.xml`);
-  const urls = await sitemapUrls(seeds, suffixes, robots);
-  return [...new Set(actionProducts(urls, store.locale))];
-}
-
 async function discoverContinente(store: CountryConfig, robots: string): Promise<string[]> {
   const suffixes = ["continente.pt"];
   const root = "https://www.continente.pt/casa-e-jardim/";
   const productTest = (url: string) => new URL(url).hostname === "www.continente.pt" && /\/produto\/[^/?#]+-\d+\.html$/i.test(new URL(url).pathname);
   return categoryProductUrls({ roots: [root], basePrefix: "/casa-e-jardim/", suffixes, robots, productTest });
+}
+
+const CONTINENTE_FOOD_TERMS = [
+  "aliment", "comest", "food", "bebida", "mercearia", "padaria", "pastelaria", "congelad", "latic",
+  "queijo", "iogurte", "leite", "carne", "peixe", "fruta", "legume", "horticola", "snack", "bolacha",
+  "biscoito", "chocolate", "cereal", "massa alimentar", "arroz", "acucar", "cafe", "cha", "sumo", "suco",
+  "refrigerante", "cerveja", "vinho", "azeite", "oleo alimentar", "molho", "sopa", "conserva", "racao",
+  "petisco", "croquete", "lata de atum", "oliveira da serra", "pastelaria suica", "vitalis", "vallado", "pepsi", "terra nossa",
+];
+
+function continenteIsFood(text: string): boolean {
+  const normalized = text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  return CONTINENTE_FOOD_TERMS.some((term) => normalized.includes(term));
+}
+
+function continenteIsNonFood(item: LidlItem): boolean {
+  return !continenteIsFood(`${item.title} ${item.category ?? ""} ${item.description ?? ""} ${item.brandName ?? ""}`);
 }
 
 async function discoverLeroy(store: CountryConfig, robots: string): Promise<string[]> {
@@ -379,12 +434,6 @@ async function discoverKaufland(store: CountryConfig, robots: string): Promise<s
   return [...discovered];
 }
 
-async function discoverContinenteViaSitemap(robots: string): Promise<string[]> {
-  const suffixes = ["continente.pt"];
-  const seeds = sitemapsFromRobots(robots, "https://www.continente.pt/sitemap_index.xml");
-  return (await sitemapUrls(seeds, suffixes, robots)).filter((url) => /\/produto\/[^/?#]+-\d+\.html$/i.test(new URL(url).pathname));
-}
-
 async function saveState(id: string, retailerCode: string, countryCode: string, cursor: number, lastError: string | null = null) {
   await prisma.retailerCrawlerState.upsert({
     where: { id },
@@ -417,6 +466,19 @@ export async function runRetailerCrawl(opts: RetailerCrawlOptions = {}): Promise
       opts.onProgress?.(`Kaufland · hid ${legacyNonProducts.length} old brand landing page${legacyNonProducts.length === 1 ? "" : "s"} saved as products`);
     }
   }
+  if (stores.some(({ retailer }) => retailer.code === "continente")) {
+    // Hide historical grocery imports from the former full-site sitemap fallback.
+    // Brand facets are derived from active products, so food-only brands disappear too.
+    const foodProducts = await prisma.product.findMany({
+      where: { erpNumber: { startsWith: "CON-" }, removed: false, listings: { some: { retailerCode: "continente" } } },
+      select: { erpNumber: true, title: true, category: true, description: true, brandName: true },
+    });
+    const bad = foodProducts.filter((p) => p.erpNumber === "CON-8926361" || continenteIsFood(`${p.title} ${p.category ?? ""} ${p.description ?? ""} ${p.brandName ?? ""}`));
+    if (bad.length) {
+      await prisma.product.updateMany({ where: { erpNumber: { in: bad.map((p) => p.erpNumber) } }, data: { removed: true } });
+      opts.onProgress?.(`Continente · hid ${bad.length} food product${bad.length === 1 ? "" : "s"} and refreshed brand filters`);
+    }
+  }
   for (const { store } of stores) {
     const existing = await prisma.country.findUnique({ where: { code: store.code }, select: { code: true } });
     if (!existing) await prisma.country.create({ data: {
@@ -444,10 +506,14 @@ export async function runRetailerCrawl(opts: RetailerCrawlOptions = {}): Promise
     let urls: string[] = [];
     try {
       const robots = await robotsFor(origin, suffixes);
-      if (retailer.code === "action") urls = await discoverAction(store, robots);
+      let actionItems = new Map<string, LidlItem>();
+      if (retailer.code === "action") {
+        const discovered = await discoverAction(store, robots, suffixes);
+        actionItems = new Map(discovered.items.map((item) => [item.url!, item]));
+        urls = [...actionItems.keys()];
+      }
       else if (retailer.code === "continente") {
         urls = await discoverContinente(store, robots);
-        if (!urls.length) urls = await discoverContinenteViaSitemap(robots);
       } else if (retailer.code === "leroy-merlin") urls = await discoverLeroy(store, robots);
       else urls = await discoverKaufland(store, robots);
       urls = [...new Set(urls)].filter((url) => allowedByRobots(robots, url));
@@ -458,10 +524,13 @@ export async function runRetailerCrawl(opts: RetailerCrawlOptions = {}): Promise
         if (opts.shouldStop?.()) break;
         const index = batch[i]; const url = urls[index]; seenCount++;
         try {
-          const html = await getText(url, suffixes);
           const prefix = retailer.code === "action" ? "ACT" : retailer.code === "continente" ? "CON" : retailer.code === "leroy-merlin" ? "LM" : "KAU";
           const brands = retailer.code === "leroy-merlin" ? LEROY_OWN_BRANDS : retailer.code === "kaufland" ? KAUFLAND_OWN_BRANDS : undefined;
-          const item = parseProduct(html, url, store, prefix, brands);
+          const item = retailer.code === "action" ? actionItems.get(url) : parseProduct(await getText(url, suffixes), url, store, prefix, brands);
+          if (retailer.code === "continente" && item && !continenteIsNonFood(item)) {
+            await prisma.product.updateMany({ where: { erpNumber: item.erpNumber }, data: { removed: true } });
+            continue;
+          }
           const acceptedBrand = !["kaufland", "leroy-merlin"].includes(retailer.code) || brands?.some((brand) =>
             `${item?.brandName ?? ""} ${item?.title ?? ""}`.toLowerCase().includes(brand.toLowerCase()));
           if (item && acceptedBrand) {

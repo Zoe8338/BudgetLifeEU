@@ -11,7 +11,7 @@ catalog with product details, offers, and price history.
 | --- | --- | --- |
 | Lidl | European Lidl storefronts configured in the app | Supported Lidl own-brand catalog, including Parkside, Livarno, SilverCrest, Crivit, Esmara, Cien, and others |
 | Action | Netherlands, Belgium, Germany, France, Luxembourg, Austria, Poland, Czechia, Italy, Spain, Slovakia, Portugal, Switzerland, Romania, Croatia, Slovenia | Public online catalog across all 16 requested markets |
-| Continente | Portugal | Casa e Jardim category |
+| Continente | Portugal | Casa e Jardim non-food products only |
 | Leroy Merlin | Portugal, France, Spain, Italy, Poland, Romania, Greece, Cyprus, Ukraine | Leroy Merlin own-brand products, including Dexter and other recognized house brands |
 | Kaufland | Germany, Poland, Czechia, Romania, Slovakia, Bulgaria, Croatia, Moldova | PARKSIDE tools and LIVARNO home/furniture products |
 
@@ -36,7 +36,10 @@ Kaufland coverage follows its eight online retail markets listed above.
   links, missing media and canonical URLs are filled from Lidl's public JSON
   search API; product webpages are not requested. Other retailer crawlers read
   public product data, image metadata, and store-page URLs, obey each site's
-  `robots.txt`, apply request pacing, and resume through per-store progress.
+  `robots.txt`, apply request pacing, and resume through per-store progress. Action
+  products are read from allowed category listing cards; disallowed product pages
+  are not requested or queued for archiving. Continente discovery stays inside Casa
+  e Jardim, excludes food, and never falls back to the full grocery sitemap.
   Separate markets crawl concurrently with a configurable worker limit. No
   login or CAPTCHA bypass is used.
 - Storefront syncs never visit or archive product webpages. Use Admin → Archives
