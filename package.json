@@ -13,6 +13,7 @@
     "crawl": "node scripts/crawl.mjs",
     "parkprice": "node scripts/parkprice.mjs",
     "prune": "node scripts/prune.mjs",
+    "clean:food": "node scripts/clean-food-products.mjs",
     "repair": "node scripts/repair.mjs",
     "refresh": "node scripts/refresh.mjs",
     "leaflets": "node scripts/leaflets.mjs",

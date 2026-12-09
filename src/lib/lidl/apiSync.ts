@@ -187,6 +187,10 @@ export async function syncLidlFromApi(opts: CrawlOptions & { maxItemsPerCountry?
           };
           try {
             const result = await upsertRetailerItem(item, country, "lidl");
+            if (result.filtered) {
+              addEvent(country.code, item.erpNumber, "filtered", "food product excluded from the non-food catalog");
+              continue;
+            }
             items++;
             processedInCountry++;
             state.ingestion.processed++;

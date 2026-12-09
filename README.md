@@ -36,10 +36,10 @@ Kaufland coverage follows its eight online retail markets listed above.
   links, missing media and canonical URLs are filled from Lidl's public JSON
   search API; product webpages are not requested. Other retailer crawlers read
   public product data, image metadata, and store-page URLs, obey each site's
-  `robots.txt`, apply request pacing, and resume through per-store progress. Action
-  products are read from allowed category listing cards; disallowed product pages
+  `robots.txt`, apply request pacing, and resume through per-store progress. Action products are read from public, locale-specific category listing cards; disallowed product pages
   are not requested or queued for archiving. Continente discovery stays inside Casa
-  e Jardim, excludes food, and never falls back to the full grocery sitemap.
+  e Jardim, excludes food, and never falls back to the full grocery sitemap. Food
+  products are excluded from all retailer crawls and Lidl API imports.
   Separate markets crawl concurrently with a configurable worker limit. No
   login or CAPTCHA bypass is used.
 - Storefront syncs never visit or archive product webpages. Use Admin → Archives
@@ -80,6 +80,10 @@ or run a bounded crawl:
 ```bash
 docker compose logs -f budgetlife
 docker compose exec budgetlife npm run crawl -- --countries=PT,NL --max=100 --retailer-max=100
+
+# Preview food products found in the database; hard-delete only after reviewing
+docker compose exec budgetlife npm run clean:food
+docker compose exec budgetlife npm run clean:food -- --apply
 ```
 
 For later updates from the repository:

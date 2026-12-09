@@ -1,4 +1,5 @@
 import { PrismaClient } from "@prisma/client";
+import { isFoodProduct } from "../nonfood.ts";
 import { BRANDS, COUNTRIES, inFamily, detectBrandSlug, slugifyBrand, type CountryConfig } from "./catalog.ts";
 import { enabledCountries } from "../countries.ts";
 import { searchPage, type LidlItem } from "./client.ts";
@@ -171,7 +172,11 @@ export async function upsertRetailerItem(
   item: LidlItem,
   cc: CountryConfig,
   retailerCode = "lidl",
-): Promise<{ isNew: boolean; priceChanged: boolean; newListing: boolean }> {
+): Promise<{ isNew: boolean; priceChanged: boolean; newListing: boolean; filtered?: boolean }> {
+  if (isFoodProduct(item)) {
+    await prisma.product.updateMany({ where: { erpNumber: item.erpNumber }, data: { removed: true } });
+    return { isNew: false, priceChanged: false, newListing: false, filtered: true };
+  }
   const brandSlug = retailerCode === "lidl"
     ? detectBrandSlug(item.brandName, item.title)
     : item.brandSlug ?? (item.brandName ? slugifyBrand(item.brandName) : undefined);

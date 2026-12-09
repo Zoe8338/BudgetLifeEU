@@ -4,6 +4,7 @@ import { gunzipSync } from "node:zlib";
 import { safeFetch } from "../net.ts";
 import { hostAllowed, IMAGE_HOST_SUFFIXES } from "../net.ts";
 import { upsertRetailerItem } from "../lidl/crawler.ts";
+import { isFoodProduct } from "../nonfood.ts";
 import type { LidlItem } from "../lidl/client.ts";
 import { KAUFLAND_OWN_BRANDS, LEROY_OWN_BRANDS, RETAILERS, type RetailerCode, type RetailerMarket } from "./catalog.ts";
 import type { CountryConfig } from "../lidl/catalog.ts";
@@ -280,6 +281,12 @@ function links(html: string, pageUrl: string): { text: string; url: string }[] {
   return out;
 }
 
+const ACTION_NEW_PATHS: Record<string, string> = {
+  "nl-nl": "nieuw", "nl-be": "nieuw", "de-de": "neu", "fr-fr": "nouveautes", "fr-lu": "nouveautes",
+  "de-at": "neu", "pl-pl": "nowosci", "cs-cz": "nove", "it-it": "novita", "es-es": "nuevo",
+  "sk-sk": "nove", "pt-pt": "novo", "de-ch": "neu", "ro-ro": "nou", "hr-hr": "novo", "sl-si": "novo",
+};
+
 function actionCardItems(html: string, locale: string, store: CountryConfig): LidlItem[] {
   const starts = [...html.matchAll(/<div\b[^>]*data-testid=["']product-card["'][^>]*>/gi)].map((m) => m.index ?? 0);
   const items: LidlItem[] = [];
@@ -312,22 +319,29 @@ function actionCardItems(html: string, locale: string, store: CountryConfig): Li
   return items;
 }
 
-async function discoverAction(store: CountryConfig, robots: string, suffixes: string[]): Promise<{ items: LidlItem[]; pages: number }> {
+async function discoverAction(store: CountryConfig, robots: string, suffixes: string[]): Promise<{ items: LidlItem[]; pages: number; failures: string[] }> {
   const origin = "https://www.action.com";
-  const queue = [`${origin}/${store.locale}/nieuw/`, `${origin}/${store.locale}/weekactie/`];
-  const seen = new Set<string>(); const items = new Map<string, LidlItem>();
+  const slug = ACTION_NEW_PATHS[store.locale];
+  if (!slug) throw new Error(`Action listing path is not configured for ${store.locale}`);
+  const queue = [`${origin}/${store.locale}/${slug}/`];
+  const seen = new Set<string>(); const items = new Map<string, LidlItem>(); const failures: string[] = [];
   while (queue.length && seen.size < MAX_CATEGORY_PAGES) {
     const page = queue.shift()!;
     if (seen.has(page) || !allowedByRobots(robots, page)) continue;
     seen.add(page);
-    const html = await getText(page, suffixes);
+    let html: string;
+    try { html = await getText(page, suffixes); }
+    catch (error) {
+      failures.push(`${page} · ${error instanceof Error ? error.message.slice(0, 180) : String(error).slice(0, 180)}`);
+      continue;
+    }
     for (const item of actionCardItems(html, store.locale, store)) items.set(item.erpNumber, item);
     for (const match of html.matchAll(/href=["']([^"']*[?&]page=\d+[^"']*)["']/gi)) {
       try { const next = new URL(decodeHtml(match[1]), page); next.hash = ""; if (next.origin === origin && next.pathname.startsWith(`/${store.locale}/`) && !seen.has(next.toString())) queue.push(next.toString()); } catch { /* malformed pagination link */ }
     }
     await sleep(CRAWL_DELAY_MS);
   }
-  return { items: [...items.values()], pages: seen.size };
+  return { items: [...items.values()], pages: seen.size, failures };
 }
 
 async function categoryProductUrls(opts: { roots: string[]; basePrefix: string; suffixes: string[]; robots: string; productTest: (url: string) => boolean; }): Promise<string[]> {
@@ -356,23 +370,6 @@ async function discoverContinente(store: CountryConfig, robots: string): Promise
   const root = "https://www.continente.pt/casa-e-jardim/";
   const productTest = (url: string) => new URL(url).hostname === "www.continente.pt" && /\/produto\/[^/?#]+-\d+\.html$/i.test(new URL(url).pathname);
   return categoryProductUrls({ roots: [root], basePrefix: "/casa-e-jardim/", suffixes, robots, productTest });
-}
-
-const CONTINENTE_FOOD_TERMS = [
-  "aliment", "comest", "food", "bebida", "mercearia", "padaria", "pastelaria", "congelad", "latic",
-  "queijo", "iogurte", "leite", "carne", "peixe", "fruta", "legume", "horticola", "snack", "bolacha",
-  "biscoito", "chocolate", "cereal", "massa alimentar", "arroz", "acucar", "cafe", "cha", "sumo", "suco",
-  "refrigerante", "cerveja", "vinho", "azeite", "oleo alimentar", "molho", "sopa", "conserva", "racao",
-  "petisco", "croquete", "lata de atum", "oliveira da serra", "pastelaria suica", "vitalis", "vallado", "pepsi", "terra nossa",
-];
-
-function continenteIsFood(text: string): boolean {
-  const normalized = text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
-  return CONTINENTE_FOOD_TERMS.some((term) => normalized.includes(term));
-}
-
-function continenteIsNonFood(item: LidlItem): boolean {
-  return !continenteIsFood(`${item.title} ${item.category ?? ""} ${item.description ?? ""} ${item.brandName ?? ""}`);
 }
 
 async function discoverLeroy(store: CountryConfig, robots: string): Promise<string[]> {
@@ -473,7 +470,7 @@ export async function runRetailerCrawl(opts: RetailerCrawlOptions = {}): Promise
       where: { erpNumber: { startsWith: "CON-" }, removed: false, listings: { some: { retailerCode: "continente" } } },
       select: { erpNumber: true, title: true, category: true, description: true, brandName: true },
     });
-    const bad = foodProducts.filter((p) => p.erpNumber === "CON-8926361" || continenteIsFood(`${p.title} ${p.category ?? ""} ${p.description ?? ""} ${p.brandName ?? ""}`));
+    const bad = foodProducts.filter((p) => p.erpNumber === "CON-8926361" || isFoodProduct(p));
     if (bad.length) {
       await prisma.product.updateMany({ where: { erpNumber: { in: bad.map((p) => p.erpNumber) } }, data: { removed: true } });
       opts.onProgress?.(`Continente · hid ${bad.length} food product${bad.length === 1 ? "" : "s"} and refreshed brand filters`);
@@ -509,6 +506,11 @@ export async function runRetailerCrawl(opts: RetailerCrawlOptions = {}): Promise
       let actionItems = new Map<string, LidlItem>();
       if (retailer.code === "action") {
         const discovered = await discoverAction(store, robots, suffixes);
+        for (const failure of discovered.failures) {
+          storeErrors++; output.errors++;
+          storeError = failure.slice(0, 240);
+          opts.onProgress?.(`${retailer.name} ${store.code} · listing unavailable · ${failure}`);
+        }
         actionItems = new Map(discovered.items.map((item) => [item.url!, item]));
         urls = [...actionItems.keys()];
       }
@@ -527,7 +529,7 @@ export async function runRetailerCrawl(opts: RetailerCrawlOptions = {}): Promise
           const prefix = retailer.code === "action" ? "ACT" : retailer.code === "continente" ? "CON" : retailer.code === "leroy-merlin" ? "LM" : "KAU";
           const brands = retailer.code === "leroy-merlin" ? LEROY_OWN_BRANDS : retailer.code === "kaufland" ? KAUFLAND_OWN_BRANDS : undefined;
           const item = retailer.code === "action" ? actionItems.get(url) : parseProduct(await getText(url, suffixes), url, store, prefix, brands);
-          if (retailer.code === "continente" && item && !continenteIsNonFood(item)) {
+          if (item && isFoodProduct(item)) {
             await prisma.product.updateMany({ where: { erpNumber: item.erpNumber }, data: { removed: true } });
             continue;
           }
