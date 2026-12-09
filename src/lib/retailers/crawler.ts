@@ -351,6 +351,7 @@ async function discoverAction(store: CountryConfig, robots: string, suffixes: st
 
 async function categoryProductUrls(opts: {
   roots: string[]; basePrefix: string; suffixes: string[]; robots: string; productTest: (url: string) => boolean;
+  maxPageBytes?: number;
   onDiscovery?: (stats: { pagesRead: number; issues: string[]; productUrls: number }) => void;
 }): Promise<string[]> {
   const queue = [...opts.roots];
@@ -364,7 +365,7 @@ async function categoryProductUrls(opts: {
     if (!allowedByRobots(opts.robots, page)) { issues.push(`${page} · blocked by robots.txt`); continue; }
     seenPages.add(page);
     let html = "";
-    try { html = await getText(page, opts.suffixes); pagesRead++; }
+    try { html = await getText(page, opts.suffixes, opts.maxPageBytes); pagesRead++; }
     catch (error) { issues.push(`${page} · ${error instanceof Error ? error.message : String(error)}`); continue; }
     for (const match of html.matchAll(/(?:https?:\/\/www\.continente\.pt)?(\/produto\/[^\s"'<>\\]+-\d+\.html)/gi)) {
       try { const url = new URL(decodeHtml(match[1]), page).toString(); if (opts.productTest(url)) products.add(url); } catch { /* malformed embedded product URL */ }
@@ -385,7 +386,9 @@ async function discoverContinente(store: CountryConfig, robots: string, onProgre
   const suffixes = ["continente.pt"];
   const root = "https://www.continente.pt/casa-e-jardim/";
   const productTest = (url: string) => new URL(url).hostname === "www.continente.pt" && /\/produto\/[^/?#]+-\d+\.html$/i.test(new URL(url).pathname);
-  return categoryProductUrls({ roots: [root], basePrefix: "/casa-e-jardim/", suffixes, robots, productTest,
+  // Continente embeds a large catalog payload in this category page. Give it
+  // a larger, still bounded response budget than the default 3 MiB listing cap.
+  return categoryProductUrls({ roots: [root], basePrefix: "/casa-e-jardim/", suffixes, robots, productTest, maxPageBytes: 16 * 1024 * 1024,
     onDiscovery: ({ pagesRead, issues, productUrls }) => {
       if (!productUrls) {
         onProgress?.(`Continente ${store.code} · Casa e Jardim read ${pagesRead} category page${pagesRead === 1 ? "" : "s"}, found no product links${issues[0] ? ` · ${issues[0]}` : ""}`);
