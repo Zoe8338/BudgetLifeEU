@@ -88,6 +88,13 @@ or run a bounded crawl:
 docker compose logs -f budgetlife
 docker compose exec budgetlife npm run crawl -- --countries=PT,NL --max=100 --retailer-max=100
 
+# Preview and then purge Continente crawl data; products listed by another retailer are retained
+docker compose exec budgetlife npm run purge:continente
+docker compose exec budgetlife npm run purge:continente -- --apply
+
+# Run only Continente PT from Casa e Jardim, without Lidl or other retailer jobs
+docker compose exec budgetlife npm run crawl:retailer -- --retailer=continente --countries=PT --max=5000
+
 # Preview food products found in the database; hard-delete only after reviewing
 docker compose exec budgetlife npm run clean:food
 docker compose exec budgetlife npm run clean:food -- --apply

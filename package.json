@@ -14,6 +14,8 @@
     "parkprice": "node scripts/parkprice.mjs",
     "prune": "node scripts/prune.mjs",
     "clean:food": "node scripts/clean-food-products.mjs",
+    "purge:continente": "node scripts/purge-continente.mjs",
+    "crawl:retailer": "node scripts/crawl-retailer.mjs",
     "repair": "node scripts/repair.mjs",
     "refresh": "node scripts/refresh.mjs",
     "leaflets": "node scripts/leaflets.mjs",

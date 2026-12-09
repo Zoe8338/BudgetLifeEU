@@ -37,6 +37,10 @@ export type RetailerCrawlResult = {
   details: { retailer: string; country: string; discovered: number; processed: number; errors: number }[];
 };
 
+export async function disconnectRetailerCrawler(): Promise<void> {
+  await prisma.$disconnect();
+}
+
 type RobotsRule = { allow: boolean; path: string };
 
 function rulesFromRobots(text: string): RobotsRule[] {
