@@ -136,6 +136,7 @@ export async function syncLidlFromApi(opts: CrawlOptions & { maxItemsPerCountry?
   let errors = 0;
   let items = 0;
   let countries = 0;
+  let fatalApiError: string | null = null;
   const addEvent = (cc: string, erp: string | undefined, status: string, detail: string) => {
     state.recent.unshift({ at: new Date().toISOString(), cc, ...(erp ? { erp } : {}), op: "ingest", status, detail });
     state.recent.length = Math.min(state.recent.length, 40);
@@ -143,7 +144,7 @@ export async function syncLidlFromApi(opts: CrawlOptions & { maxItemsPerCountry?
   };
 
   const syncCountry = async (country: (typeof selected)[number]) => {
-    if (opts.shouldStop?.()) return;
+    if (opts.shouldStop?.() || fatalApiError) return;
     countries++;
     state.current.country = country.code;
     state.current.brand = brands?.join(",") ?? null;
@@ -152,7 +153,7 @@ export async function syncLidlFromApi(opts: CrawlOptions & { maxItemsPerCountry?
     let processedInCountry = 0;
     let totalPages = 1;
 
-    while (pageNumber <= totalPages && processedInCountry < maxItems && !opts.shouldStop?.()) {
+    while (pageNumber <= totalPages && processedInCountry < maxItems && !opts.shouldStop?.() && !fatalApiError) {
       const url = new URL(api);
       url.searchParams.set("country", country.code);
       url.searchParams.set("page", String(pageNumber));
@@ -211,9 +212,20 @@ export async function syncLidlFromApi(opts: CrawlOptions & { maxItemsPerCountry?
         }
       } catch (error) {
         if (opts.shouldStop?.()) break;
-        errors++;
-        state.ingestion.failures++;
-        addEvent(country.code, undefined, "error", error instanceof Error ? error.message.slice(0, 200) : "Lidlr API request failed");
+        const detail = error instanceof Error ? error.message.slice(0, 200) : "Lidlr API request failed";
+        if (/Lidlr API returned HTTP 403/.test(detail)) {
+          if (!fatalApiError) {
+            fatalApiError = detail;
+            errors++;
+            state.ingestion.failures++;
+            state.current.operation = "Lidlr API access denied; stopping imports for all Lidl markets";
+            addEvent("API", undefined, "error", `${detail}; skipped remaining markets`);
+          }
+        } else {
+          errors++;
+          state.ingestion.failures++;
+          addEvent(country.code, undefined, "error", detail);
+        }
         break;
       }
       if (pageNumber < totalPages && processedInCountry < maxItems && !opts.shouldStop?.()) await sleep(REQUEST_DELAY_MS);
@@ -239,7 +251,9 @@ export async function syncLidlFromApi(opts: CrawlOptions & { maxItemsPerCountry?
 
   const notes = [`${items} Lidl listings synced from Lidlr API`, errors ? `${errors} errors` : null].filter(Boolean).join(" · ");
   await prisma.crawlRun.update({ where: { id: run.id }, data: { finishedAt: new Date(), countries, newItems, priceChanges, errors, notes } });
-  state.current.operation = "Lidl API sync finished";
+  state.current.operation = fatalApiError
+    ? `Lidlr API denied access; skipped remaining markets (${fatalApiError})`
+    : "Lidl API sync finished";
   report();
   return { runId: run.id, countries, newItems, priceChanges, errors, items, ...(state.truncated.length ? { truncated: state.truncated.length } : {}) };
 }
